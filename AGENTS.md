@@ -8,7 +8,10 @@ Use the `radar` skill (`.claude/skills/radar/SKILL.md`). The main agent orchestr
 subagents (`.claude/agents/radar-*.md`) do the research through the `radar` MCP server.
 
 ## Layout
-- `src/radar_mcp/`: MCP server (Python). Step gates, schemas, source cache, run log.
+- `src/radar_mcp/`: MCP server (Python). Step gates, schemas, source cache, run log, run profiles.
+- `radar.toml`: run profiles (agents per step, model tier, effort, tool budgets) and tier → model per harness.
+- `adapters/agents/`: harness-neutral subagent definitions. `.claude/agents/` is generated from them by
+  `scripts/gen_adapters.py`. Don't edit the generated files.
 - `domain/pharma/`: domain instructions for each step (Russian). Specialist knowledge goes here.
 - `runs/`: run data (SQLite, `log.jsonl`, `artifacts/`). Not committed.
 - `docs/`: decisions, workflow, POC notes. The workflow diagram is `docs/workflow-schema.md`.
@@ -16,4 +19,6 @@ subagents (`.claude/agents/radar-*.md`) do the research through the `radar` MCP 
 
 ## Development
 - Setup: `scripts/setup.sh` (creates `.venv` and installs the server).
+- After changing `adapters/agents/` or `radar.toml` tiers: `.venv/bin/python scripts/gen_adapters.py`.
+- Review a run: `.venv/bin/python scripts/run_report.py [run_id]`.
 - Code and comments in English; agent instructions in Russian (decision D6).

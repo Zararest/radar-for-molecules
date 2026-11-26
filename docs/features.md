@@ -35,7 +35,10 @@ flowchart LR
 
 ## F2. Run profiles: agent count, model tier and effort from one config
 
-Status: **proposed** (2026-11-26)
+Status: **implemented in the POC** (2026-11-26).
+- Config: `radar.toml`. Server: `src/radar_mcp/config.py`.
+- Neutral agent definitions: `adapters/agents/`. Generator: `scripts/gen_adapters.py`.
+- Only the Claude Code adapter is generated so far; other harnesses need their own target in the generator.
 
 **For:**
 - the user, who picks how much a run may spend ("economy / standard / deep")

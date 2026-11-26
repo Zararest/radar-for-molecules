@@ -1,0 +1,112 @@
+"""Summarize a run for review: steps, tasks and budgets, rejections, gate failures, estimates.
+
+Usage: .venv/bin/python scripts/run_report.py [run_id]   (default: the active run)
+Prints Markdown and writes it to runs/<run_id>/run_report.md.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+from collections import Counter, defaultdict
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNS = ROOT / "runs"
+
+
+def cut(text, n=110) -> str:
+    text = str(text or "").replace("\n", " ").replace("|", "/")
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def main() -> int:
+    db = sqlite3.connect(RUNS / "radar.db")
+    db.row_factory = sqlite3.Row
+    run_id = sys.argv[1] if len(sys.argv) > 1 else db.execute("SELECT value FROM meta WHERE key='active_run'").fetchone()[0]
+    spec = json.loads(db.execute("SELECT spec FROM runs WHERE run_id=?", (run_id,)).fetchone()["spec"])
+    current = db.execute("SELECT current_step FROM runs WHERE run_id=?", (run_id,)).fetchone()["current_step"]
+    log = [json.loads(line) for line in (RUNS / run_id / "log.jsonl").read_text(encoding="utf-8").splitlines()]
+    calls = [e for e in log if e["event"] == "tool_call"]
+
+    out = [f"# Run report {run_id}", ""]
+    out += [f"- Target: {spec['target']} · period {spec['period_from']} — {spec['period_to']} · countries {', '.join(spec['countries'])}",
+            f"- Profile: **{spec.get('profile')}** · harness {spec.get('harness')} · models {spec.get('models')}",
+            f"- Current step: **{current}** · tool calls logged: {len(calls)} "
+            f"(rejected or failed: {sum(1 for c in calls if not c['ok'])})", ""]
+
+    out += ["## Steps", "", "| Step | Status | Decision |", "|---|---|---|"]
+    for r in db.execute("SELECT step, status, decision FROM steps WHERE run_id=? ORDER BY rowid", (run_id,)):
+        out.append(f"| {r['step']} | {r['status']} | {cut(r['decision'], 160)} |")
+
+    by_task = defaultdict(list)
+    for c in calls:
+        if c.get("task_id"):
+            by_task[c["task_id"]].append(c)
+    out += ["", "## Tasks", "", "| Task | Status | Calls / budget | Rejected | Minutes | Summary |", "|---|---|---|---|---|---|"]
+    for t in db.execute("SELECT * FROM tasks WHERE run_id=? ORDER BY step, task_id", (run_id,)):
+        budget = json.loads(t["payload"]).get("limits", {}).get("max_tool_calls", "?")
+        tc = by_task.get(t["task_id"], [])
+        rejected = sum(1 for c in tc if not c["ok"])
+        minutes = ""
+        if tc:
+            a, b = (datetime.fromisoformat(tc[0]["ts"]), datetime.fromisoformat(tc[-1]["ts"]))
+            minutes = f"{(b - a).total_seconds() / 60:.1f}"
+        out.append(f"| {t['task_id']} | {t['status']} | {t['tool_calls']} / {budget} | {rejected} | {minutes} | {cut(t['summary'])} |")
+
+    tools = Counter(c["tool"] for c in calls)
+    out += ["", "## Tool usage", "", ", ".join(f"{k}: {v}" for k, v in tools.most_common())]
+
+    reasons = Counter()
+    for c in calls:
+        if not c["ok"]:
+            try:
+                res = json.loads(c["result"])
+                msgs = res.get("errors") or [res.get("error")]
+            except (json.JSONDecodeError, AttributeError):
+                msgs = [c["result"]]
+            for m in msgs:
+                reasons[f"{c['tool']}: {cut(m, 140)}"] += 1
+    out += ["", "## Rejections (most common)", ""]
+    out += [f"- {n} × {msg}" for msg, n in reasons.most_common(15)] or ["- none"]
+
+    gates = [e for e in log if e["event"] == "gate_failed"]
+    out += ["", "## Gate failures", ""]
+    out += [f"- {g['step']}: {cut('; '.join(g['issues']), 200)}" for g in gates] or ["- none"]
+    exc = [e for e in log if e["event"] == "tool_exception"]
+    out += ["", "## Server exceptions", ""]
+    out += [f"- {e['tool']}: {cut(e['trace'].strip().splitlines()[-1], 200)}" for e in exc] or ["- none"]
+
+    def records(kind):
+        rows = db.execute("SELECT data FROM records WHERE run_id=? AND kind=?", (run_id, kind)).fetchall()
+        return [json.loads(r["data"]) for r in rows]
+
+    targets = records("target")
+    out += ["", "## Search output", "", f"- Records: {len(targets)}; sources cached: "
+            f"{db.execute('SELECT COUNT(*) FROM sources WHERE run_id=?', (run_id,)).fetchone()[0]}"]
+    out += [f"- {k}: {v}" for k, v in Counter(f"{t['country']} · {t['event_type']} · phase {t['phase']}" for t in targets).most_common()]
+    clusters = records("cluster")
+    if clusters:
+        merged = [c for c in clusters if len(c["member_record_ids"]) > 1]
+        out += [f"- Dedup: {len(targets)} records → {len(clusters)} candidates ({len(merged)} merged clusters)"]
+
+    estimates, verdicts = records("estimate"), {v["unique_id"]: v for v in records("verdict")}
+    if estimates:
+        out += ["", "## Estimates", "", "| Candidate | Recommendation | Base revenue, ₽ | Assumed inputs | Data gaps | Verdict |",
+                "|---|---|---|---|---|---|"]
+        for e in estimates:
+            v = verdicts.get(e["unique_id"], {})
+            out.append(f"| {e['unique_id']} | {e['recommendation']} | {e['market']['scenarios']['base']['revenue_rub']:,.0f} | "
+                       f"{len(e['market']['assumption_inputs'])}/6 | {len(e['data_gaps'])} | "
+                       f"{v.get('status', '—')} {cut('; '.join(v.get('issues', [])), 80)} |")
+
+    text = "\n".join(out) + "\n"
+    (RUNS / run_id / "run_report.md").write_text(text, encoding="utf-8")
+    print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

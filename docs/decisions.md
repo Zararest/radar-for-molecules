@@ -128,6 +128,18 @@ The workflow proposal is in `workflow.md`. The review with suggested changes is 
 - Use enough agents that no agent has to compact its history.
 - Tasks are isolated, so only specified information can affect the final decision.
 
+## D14. Run profiles (F2)
+
+Agent count, work per agent, model tier, effort and tool-call budget are set per step by a profile in `radar.toml`.
+
+- **Enforced by the MCP server:**
+  - number of tasks (agents)
+  - work per task
+  - tool calls per task (every research tool takes a `task_id`)
+- **Applied by the harness:** model and effort, through the spawn spec returned by `create_tasks`. Generated adapters set the default model.
+- Profiles use tiers (`small` / `medium` / `large`); a mapping per harness turns a tier into a model.
+- The profile is copied into the run spec at `start_run`, so later config changes don't affect a running run.
+
 ---
 
 ## Open questions

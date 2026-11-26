@@ -44,17 +44,45 @@ More diagrams are in `workflow-schema.md`: step order and gates, one agent task 
 - The server runs from `.venv`, not as a bundled binary.
 - Specialist knowledge sections in `domain/pharma/*.md` are empty placeholders.
 
-## How to run
+## Run profiles (F2)
 
-1. `scripts/setup.sh` (already done on the author's machine; `.venv` exists).
-2. Open Claude Code in this folder. Approve the project MCP server `radar`, then check `/mcp`: `radar` should be connected.
-3. Ask, for example: «Запусти радар: рак предстательной железы, период 2026-09-01 — 2026-11-25, страны US, JP, CN».
-4. Results:
-   - `runs/<run_id>/artifacts/`: `run_spec.json`, `all_targets.json`, `unique_targets.json`, `estimated_targets.json`, `verified_targets.json`, `release.json`, `release.md`
-   - `runs/<run_id>/log.jsonl`: every tool call and every step decision
-   - `runs/radar.db`: SQLite with everything, including cached source texts
+`radar.toml` sets, per step: the maximum number of agents, the work per agent, the model tier, the effort and the tool-call budget.
+- The server enforces agent count, work per agent and tool budget.
+- The main agent spawns each subagent with the model and effort from the `spawn` spec returned by `create_tasks`.
 
-To restart, just start a new run (`start_run` makes it the active run). To change instructions, edit `domain/pharma/*.md`; they are re-read on every `get_task`.
+Default profile **`test`** (for the first trial run):
+
+| Step | Agents (max) | Work per agent | Model | Effort | Tool calls per agent |
+|---|---|---|---|---|---|
+| search | 3 (one per country) | 2 records | Sonnet | medium | 30 |
+| dedup | 1 | all records | Haiku | low | 10 |
+| estimate | 3 | 2 candidates | Sonnet | medium | 40 |
+| verify | 2 | 3 candidates | Haiku | low | 30 |
+| final | main agent | 1–5 picks | session model | — | — |
+
+At most 6 records, so at most 6 candidates. Other profiles: `economy`, `standard`, `deep`.
+
+## How to run the test
+
+1. **Start a new Claude Code session in this folder.** A session that was already open runs the old server code and agent files.
+2. Approve the project MCP server `radar` when asked, then check `/mcp`: `radar` should be connected.
+3. Subagents call `mcp__radar__*` tools and `WebSearch`. To avoid a permission prompt on every call, choose "always allow" on the first prompts. Alternatively, add `"mcp__radar"` and `"WebSearch"` to `permissions.allow` in your `.claude/settings.local.json`.
+4. Ask: «Запусти радар: рак предстательной железы, период 2026-09-01 — 2026-11-25, страны US, JP, CN, профиль test».
+5. Watch for:
+   - the main agent showing the plan with models per step, and waiting for your go
+   - subagents spawned as Sonnet and Haiku, as the `spawn` spec says
+6. After the run (or if it stops), get a summary:
+   ```
+   .venv/bin/python scripts/run_report.py
+   ```
+   It covers steps and decisions, each task's tool calls against its budget, rejections grouped by reason, gate failures, search output and estimates. It is saved as `runs/<run_id>/run_report.md`.
+
+Results are in `runs/<run_id>/`:
+- `artifacts/`: `run_spec.json` (including the resolved profile), `all_targets.json`, `unique_targets.json`, `estimated_targets.json`, `verified_targets.json`, `release.json`, `release.md`
+- `log.jsonl`: every tool call and every step decision
+- `runs/radar.db`: everything, including cached source texts
+
+To change agent instructions, edit `adapters/agents/*.md` and run `.venv/bin/python scripts/gen_adapters.py`. Domain rules in `domain/pharma/*.md` are re-read on every `get_task`.
 
 ## Weak spots already found while building
 
@@ -64,9 +92,9 @@ To restart, just start a new run (`start_run` makes it the active run). To chang
 | W2 | jRCT and ChiCTR are hard to read directly | A jRCT detail URL returned HTTP 500; a ChiCTR page is rendered by JavaScript (no text). PDFs aren't supported. |
 | W3 | Quote checking is exact substring matching (after normalization) | Japanese and Chinese sources must be quoted in the original language. Paraphrased or translated quotes are rejected. |
 | W4 | The dedup agent sees all records in one context | Fine at POC scale, but it doesn't scale |
-| W5 | The main agent's isolation relies on instructions | It still has access to `get_records`, the files and the logs |
+| W5 | The main agent's isolation relies partly on instructions | Since F2, the tools that read records need a `task_id`, so the main agent can't use them. It can still read files and logs. |
 | W6 | The retry limit (2) is only in the skill text | The server doesn't count retries |
-| W7 | Token cost and time per step aren't measured | The log has tool durations only. The server can't see token usage. |
+| W7 | Token cost isn't measured | Tool calls per task and their timing are now counted (`run_report.py`); tokens are visible only in the harness |
 | W8 | The low/high scenarios set *all* inputs to their low/high at once | This gives extreme bounds |
 | W9 | Rule-breaking calls are returned as normal results with an `error` field, not MCP errors | Agents may ignore them |
 
@@ -81,5 +109,7 @@ To restart, just start a new run (`start_run` makes it the active run). To chang
 - [ ] Verifiers: do they really re-check sources, or rubber-stamp? How many flags?
 - [ ] Main agent: does it keep to counts, or start reading records? Does it pass only `task_id` to subagents?
 - [ ] Context: does any agent hit compaction?
-- [ ] Time and cost per step (watch Claude Code's usage display), and the number of manual interventions.
+- [ ] Time and cost per step (Claude Code's usage display; tool calls per task in `run_report.py`), and the number of manual interventions.
+- [ ] Do Haiku agents (dedup, verify) do their jobs, or do they rubber-stamp? Are the budgets too tight or too loose?
+- [ ] Did the main agent spawn every subagent with the model and effort from `spawn`?
 - [ ] Is `release.md` understandable to a business reader? Can every statement be traced back through `log.jsonl` and the artifacts?

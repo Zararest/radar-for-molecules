@@ -20,6 +20,8 @@ class RunSpec(BaseModel):
     countries: list[COUNTRIES] = Field(min_length=1)
     comments: str = ""
     domain: str = "pharma"
+    profile: str | None = Field(default=None, description="Профиль запуска из radar.toml (list_profiles); пусто = по умолчанию")
+    harness: str | None = Field(default=None, description="Харнесс для сопоставления моделей; пусто = по умолчанию")
 
     @model_validator(mode="after")
     def _period(self) -> "RunSpec":
@@ -36,7 +38,6 @@ class SearchTaskIn(BaseModel):
     period_from: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     period_to: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     sources_hint: list[str] = Field(default_factory=list, description="Реестры/регуляторы для этого среза")
-    max_records: int = Field(default=10, ge=1, le=50)
 
 
 class Evidence(BaseModel):

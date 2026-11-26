@@ -42,8 +42,8 @@ sequenceDiagram
     participant W as Registries / web
 
     M->>R: create_tasks(step, slices)
-    R-->>M: task_ids
-    M->>S: "task_id: T-search-01" (nothing else)
+    R-->>M: task_ids + spawn spec (agent, model, effort)
+    M->>S: spawn with that model/effort: "task_id: T-search-01" (nothing else)
     S->>R: get_task(task_id)
     R-->>S: brief (domain rules) + input + output_schema
     loop research

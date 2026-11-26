@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
 from . import market, sources
+from .config import AGENT_STEPS, Config, spawn_spec
 from .report import render_release
 from .schemas import (
     STEPS, ClusterIn, EstimateIn, Evidence, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn,
@@ -23,6 +25,7 @@ OUTPUT_SCHEMAS = {
     "estimate": EstimateIn,
     "verify": VerdictIn,
 }
+UNCHARGED_TOOLS = {"get_task", "complete_task"}
 STEP_TOOLS = {
     "search": ["ctgov_search", "fetch_source", "read_source", "find_in_source", "add_target_record", "complete_task"],
     "dedup": ["get_records", "submit_clusters", "complete_task"],
@@ -38,9 +41,10 @@ def _in_period(date: str, start: str, end: str) -> bool:
 
 
 class Radar:
-    def __init__(self, runs_dir: Path, domain_root: Path):
+    def __init__(self, runs_dir: Path, domain_root: Path, config: Config):
         self.store = Store(runs_dir)
         self.domain_root = domain_root
+        self.config = config
 
     # ------------------------------------------------------------------ helpers
     def _run(self) -> str:
@@ -52,6 +56,20 @@ class Radar:
             raise GateError(f"Task {task_id} belongs to step '{task['step']}', not '{step}'.")
         self.store.require_step(run_id, step)
         return task
+
+    def _limits(self, run_id: str, step: str) -> dict:
+        return self.store.spec(run_id)["limits"][step]
+
+    def charge(self, task_id: str) -> None:
+        """Count one tool call against the task's budget; refuse once the budget is used up."""
+        run_id = self._run()
+        task = self.store.task(run_id, task_id)
+        self.store.require_step(run_id, task["step"])
+        budget = task["payload"]["limits"]["max_tool_calls"]
+        used = self.store.count_tool_call(run_id, task_id)
+        if used > budget:
+            raise GateError(f"Tool budget of task {task_id} is used up ({budget} calls). "
+                            "Submit what you already have and call complete_task with an honest summary.")
 
     def _quote_error(self, run_id: str, source_id: str | None, quote: str | None, label: str) -> str | None:
         if not source_id:
@@ -94,18 +112,42 @@ class Radar:
     def start_run(self, spec: RunSpec) -> dict:
         if not (self.domain_root / spec.domain).is_dir():
             raise GateError(f"Unknown domain '{spec.domain}'. Available: {[p.name for p in self.domain_root.iterdir() if p.is_dir()]}")
-        run_id = self.store.create_run(spec.model_dump())
+        try:
+            pname, profile, hname, models = self.config.resolve(spec.profile, spec.harness)
+        except ValueError as e:
+            raise GateError(str(e)) from e
+        if profile.search.max_agents < len(spec.countries):
+            raise GateError(f"Profile '{pname}' allows {profile.search.max_agents} search agents, "
+                            f"but the run covers {len(spec.countries)} countries (one slice per country at least).")
+        data = spec.model_dump() | {
+            "profile": pname, "harness": hname, "models": dict(models),
+            "limits": {s: profile.step(s).model_dump() for s in AGENT_STEPS},
+        }
+        run_id = self.store.create_run(data)
         self.store.log(run_id, {"event": "step_completed", "step": "intake", "decision": "Run spec validated",
-                                "spec": spec.model_dump()})
-        return {"run_id": run_id, "current_step": "search",
-                "next": "Plan search slices and call create_tasks('search', tasks=[...])."}
+                                "spec": data})
+        search = profile.search
+        return {"run_id": run_id, "current_step": "search", "profile": pname, "harness": hname,
+                "search_limits": {"max_agents": search.max_agents,
+                                  "max_records_per_agent": search.max_records_per_agent},
+                "next": "Plan search slices (at most max_agents, every country covered) and call create_tasks."}
+
+    def list_profiles(self) -> dict:
+        out = {}
+        for name, p in self.config.profiles.items():
+            out[name] = {"description": p.description,
+                         "steps": {s: {k: v for k, v in p.step(s).model_dump().items() if v is not None}
+                                   for s in AGENT_STEPS}}
+        return {"default_profile": self.config.default_profile, "default_harness": self.config.default_harness,
+                "harness_models": self.config.harness, "profiles": out}
 
     def status(self) -> dict:
         run_id = self._run()
         verdicts = self.store.records(run_id, "verdict")
         return {
             "run_id": run_id,
-            "spec": self.store.spec(run_id),
+            "spec": {k: v for k, v in self.store.spec(run_id).items() if k not in ("limits", "models")},
+            "profile": self.store.spec(run_id)["profile"],
             "current_step": self.store.current_step(run_id),
             "steps": self.store.steps(run_id),
             "tasks": self.store.tasks(run_id),
@@ -120,39 +162,52 @@ class Radar:
             "run_dir": str(self.store.run_dir(run_id)),
         }
 
-    def create_tasks(self, step: str, tasks: list[SearchTaskIn] | None = None, group_size: int = 3) -> dict:
+    def create_tasks(self, step: str, tasks: list[SearchTaskIn] | None = None) -> dict:
         run_id = self._run()
         self.store.require_step(run_id, step)
+        if step not in AGENT_STEPS:
+            raise GateError(f"Step '{step}' has no agent tasks.")
         if self.store.tasks(run_id, step):
             raise GateError(f"Tasks for '{step}' already exist. Re-spawn agents for open tasks instead.")
         spec = self.store.spec(run_id)
-        created = []
+        limits = self._limits(run_id, step)
+        task_limits = {"max_tool_calls": limits["max_tool_calls"]}
+        created, warnings = [], []
         if step == "search":
             if not tasks:
                 raise GateError("The search step needs an explicit list of search slices (tasks).")
+            if len(tasks) > limits["max_agents"]:
+                raise GateError(f"Profile '{spec['profile']}' allows at most {limits['max_agents']} search agents; "
+                                f"got {len(tasks)} slices. Merge slices.")
             for t in tasks:
                 if t.country not in spec["countries"]:
                     raise GateError(f"Country {t.country} is not in the run spec {spec['countries']}.")
-                payload = t.model_dump()
+                payload = t.model_dump() | {"max_records": limits["max_records_per_agent"] or 5,
+                                            "limits": task_limits}
                 payload["period_from"] = payload["period_from"] or spec["period_from"]
                 payload["period_to"] = payload["period_to"] or spec["period_to"]
                 if payload["period_from"] < spec["period_from"] or payload["period_to"] > spec["period_to"]:
                     raise GateError("A search slice period must lie inside the run period.")
                 created.append(self.store.add_task(run_id, step, payload))
         elif step == "dedup":
-            created.append(self.store.add_task(run_id, step, {}))
-        elif step in ("estimate", "verify"):
+            created.append(self.store.add_task(run_id, step, {"limits": task_limits}))
+        else:  # estimate / verify: split candidates over at most max_agents tasks
             if step == "estimate":
                 ids = [c["unique_id"] for c in self._clusters(run_id)]
             else:
                 ids = [e["unique_id"] for e in self.store.records(run_id, "estimate")]
-            group_size = max(1, min(group_size, 10))
-            for i in range(0, len(ids), group_size):
-                created.append(self.store.add_task(run_id, step, {"unique_ids": ids[i:i + group_size]}))
-        else:
-            raise GateError(f"Step '{step}' has no agent tasks.")
-        return {"step": step, "task_ids": created,
-                "next": f"Spawn one subagent per task_id (agent radar-{step}), in parallel."}
+            per_agent = limits["candidates_per_agent"] or 2
+            n_tasks = min(limits["max_agents"], math.ceil(len(ids) / per_agent))
+            group = math.ceil(len(ids) / n_tasks) if n_tasks else 0
+            if group > per_agent:
+                warnings.append(f"{len(ids)} candidates over max {limits['max_agents']} agents: {group} per agent "
+                                f"instead of {per_agent}. Context per agent will be larger.")
+            for i in range(0, len(ids), group or 1):
+                created.append(self.store.add_task(run_id, step, {"unique_ids": ids[i:i + group],
+                                                                  "limits": task_limits}))
+        return {"step": step, "task_ids": created, "warnings": warnings,
+                "spawn": spawn_spec(step, limits, spec["models"]),
+                "next": "Spawn one subagent per task_id with the agent, model and effort from 'spawn', in parallel."}
 
     def complete_step(self, step: str, decision: str) -> dict:
         run_id = self._run()
@@ -253,8 +308,12 @@ class Radar:
             data = {"items": items}
         else:
             raise GateError(f"Step '{step}' has no agent tasks.")
+        budget = {"max_tool_calls": payload["limits"]["max_tool_calls"], "used": task["tool_calls"],
+                  "note": "get_task and complete_task are free; every other tool call counts."}
+        if step == "search":
+            budget["max_records"] = payload["max_records"]
         return {
-            "task_id": task_id, "step": step, "brief": self._brief(run_id, step), "input": data,
+            "task_id": task_id, "step": step, "budget": budget, "brief": self._brief(run_id, step), "input": data,
             "output_schema": OUTPUT_SCHEMAS[step].model_json_schema(), "allowed_tools": STEP_TOOLS[step],
         }
 

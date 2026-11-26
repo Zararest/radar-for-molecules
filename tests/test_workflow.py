@@ -1,9 +1,11 @@
 """End-to-end run through the engine with a fake cached source (no network)."""
 
 import json
+from pathlib import Path
 
 import pytest
 
+from radar_mcp.config import load_config
 from radar_mcp.engine import GateError, Radar
 from radar_mcp.schemas import (
     ClusterIn, EstimateIn, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn,
@@ -25,7 +27,8 @@ def radar(tmp_path):
     domain.mkdir(parents=True)
     (domain / "common.md").write_text("common rules", encoding="utf-8")
     (domain / "search.md").write_text("search rules", encoding="utf-8")
-    return Radar(tmp_path / "runs", tmp_path / "domain")
+    config = load_config(Path(__file__).resolve().parents[1] / "radar.toml")
+    return Radar(tmp_path / "runs", tmp_path / "domain", config)
 
 
 def _record(source_id, **over):
@@ -139,3 +142,60 @@ def test_full_run_and_gates(radar):
     steps = [json.loads(line) for line in (run_dir / "log.jsonl").read_text().splitlines()]
     assert [s["step"] for s in steps if s["event"] == "step_completed"] == [
         "intake", "search", "dedup", "estimate", "verify", "final"]
+
+
+def test_profile_limits_and_tool_budget(radar):
+    start = radar.start_run(RunSpec(target="prostate cancer", period_from="2026-09-01", period_to="2026-11-25",
+                                    countries=["US"], profile="test"))
+    assert start["profile"] == "test" and start["search_limits"]["max_agents"] == 3
+
+    # More slices than the profile's max_agents are refused
+    with pytest.raises(GateError):
+        radar.create_tasks("search", [SearchTaskIn(country="US", focus=f"slice {i}") for i in range(4)])
+
+    res = radar.create_tasks("search", [SearchTaskIn(country="US", focus="trials")])
+    assert res["spawn"] == {"agent": "radar-search", "model": "sonnet", "tier": "medium", "effort": "medium",
+                            "max_tool_calls_per_agent": 30}
+    (task_id,) = res["task_ids"]
+    task = radar.get_task(task_id)
+    assert task["budget"]["max_records"] == 2 and task["budget"]["max_tool_calls"] == 30
+
+    # Records per agent come from the profile (2 in 'test')
+    sid = radar.store.add_source(radar.store.active_run(), "https://clinicaltrials.gov/study/NCT01234567",
+                                 "XYZ-101", "ctgov", SOURCE_TEXT)
+    assert radar.add_target_record(task_id, _record(sid))["accepted"]
+    assert radar.add_target_record(task_id, _record(sid))["accepted"]
+    assert radar.add_target_record(task_id, _record(sid))["accepted"] is False
+
+    # Tool budget: 30 calls allowed, the 31st is refused
+    for _ in range(30):
+        radar.charge(task_id)
+    with pytest.raises(GateError, match="budget"):
+        radar.charge(task_id)
+
+
+def test_unknown_profile_and_too_few_search_agents(radar):
+    with pytest.raises(GateError, match="Unknown profile"):
+        radar.start_run(RunSpec(target="x" * 5, period_from="2026-09-01", period_to="2026-11-25",
+                                countries=["US"], profile="nope"))
+    radar.config.profiles["test"].search.max_agents = 1
+    with pytest.raises(GateError, match="countries"):
+        radar.start_run(RunSpec(target="x" * 5, period_from="2026-09-01", period_to="2026-11-25",
+                                countries=["US", "JP"], profile="test"))
+
+
+def test_estimate_tasks_respect_max_agents(radar):
+    limits = radar.config.profiles["test"].estimate
+    limits.max_agents, limits.candidates_per_agent = 2, 2
+    radar.start_run(RunSpec(target="prostate cancer", period_from="2026-09-01", period_to="2026-11-25",
+                            countries=["US"]))
+    run_id = radar.store.active_run()
+    # Simulate a finished dedup with 5 candidates
+    for i in range(1, 6):
+        radar.store.add_record(run_id, "cluster", "C", None, f"U-00{i}",
+                               {"unique_id": f"U-00{i}", "member_record_ids": [], "canonical_name": "x",
+                                "aliases": [], "rationale": "test"})
+    radar.store.db.execute("UPDATE runs SET current_step='estimate' WHERE run_id=?", (run_id,))
+    res = radar.create_tasks("estimate")
+    assert len(res["task_ids"]) == 2 and res["warnings"]  # 5 candidates over 2 agents -> 3 per agent
+    assert res["spawn"]["model"] == "sonnet"

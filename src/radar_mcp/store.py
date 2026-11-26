@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS steps (
     decision TEXT, gate_report TEXT, PRIMARY KEY (run_id, step));
 CREATE TABLE IF NOT EXISTS tasks (
     task_id TEXT, run_id TEXT, step TEXT, payload TEXT, status TEXT,
-    summary TEXT, created_at TEXT, completed_at TEXT, PRIMARY KEY (run_id, task_id));
+    summary TEXT, created_at TEXT, completed_at TEXT, tool_calls INTEGER DEFAULT 0,
+    PRIMARY KEY (run_id, task_id));
 CREATE TABLE IF NOT EXISTS sources (
     source_id TEXT, run_id TEXT, url TEXT, title TEXT, kind TEXT,
     fetched_at TEXT, sha256 TEXT, text TEXT, PRIMARY KEY (run_id, source_id));
@@ -115,8 +116,8 @@ class Store:
         n = self.db.execute("SELECT COUNT(*) c FROM tasks WHERE run_id=? AND step=?", (run_id, step)).fetchone()["c"]
         task_id = f"T-{step}-{n + 1:02d}"
         self.db.execute(
-            "INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?)",
-            (task_id, run_id, step, json.dumps(payload, ensure_ascii=False), "open", None, now(), None),
+            "INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?)",
+            (task_id, run_id, step, json.dumps(payload, ensure_ascii=False), "open", None, now(), None, 0),
         )
         self.db.commit()
         return task_id
@@ -130,12 +131,17 @@ class Store:
         return d
 
     def tasks(self, run_id: str, step: str | None = None) -> list[dict]:
-        q = "SELECT task_id, step, status, summary FROM tasks WHERE run_id=?"
+        q = "SELECT task_id, step, status, tool_calls, summary FROM tasks WHERE run_id=?"
         args: tuple = (run_id,)
         if step:
             q += " AND step=?"
             args += (step,)
         return [dict(r) for r in self.db.execute(q, args).fetchall()]
+
+    def count_tool_call(self, run_id: str, task_id: str) -> int:
+        self.db.execute("UPDATE tasks SET tool_calls = tool_calls + 1 WHERE run_id=? AND task_id=?", (run_id, task_id))
+        self.db.commit()
+        return self.task(run_id, task_id)["tool_calls"]
 
     def finish_task(self, run_id: str, task_id: str, summary: str) -> None:
         self.db.execute(

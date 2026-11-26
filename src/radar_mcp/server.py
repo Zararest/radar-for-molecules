@@ -11,15 +11,17 @@ from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
-from .engine import GateError, Radar
+from .config import load_config
+from .engine import UNCHARGED_TOOLS, GateError, Radar
 from .schemas import ClusterIn, EstimateIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RUNS_DIR = Path(os.environ.get("RADAR_RUNS_DIR", PROJECT_ROOT / "runs"))
 DOMAIN_DIR = Path(os.environ.get("RADAR_DOMAIN_DIR", PROJECT_ROOT / "domain"))
+CONFIG_PATH = Path(os.environ.get("RADAR_CONFIG", PROJECT_ROOT / "radar.toml"))
 
 mcp = MCPServer("radar")
-radar = Radar(RUNS_DIR, DOMAIN_DIR)
+radar = Radar(RUNS_DIR, DOMAIN_DIR, load_config(CONFIG_PATH))
 
 
 def _short(obj, limit: int = 3000) -> str:
@@ -28,12 +30,14 @@ def _short(obj, limit: int = 3000) -> str:
 
 
 def logged(fn):
-    """Log every tool call (arguments, outcome, duration) to the active run's log.jsonl."""
+    """Charge the task's tool budget, then log the call (arguments, outcome, duration) to log.jsonl."""
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         started = time.monotonic()
         try:
+            if kwargs.get("task_id") and fn.__name__ not in UNCHARGED_TOOLS:
+                radar.charge(kwargs["task_id"])
             result = fn(*args, **kwargs)
             ok = not (isinstance(result, dict) and result.get("accepted") is False)
         except GateError as e:
@@ -64,18 +68,25 @@ def start_run(spec: RunSpec) -> dict:
 
 
 @tool
+def list_profiles() -> dict:
+    """[main worker] Run profiles from radar.toml: per step, max agents, work per agent, model tier, effort
+    and tool budget. Show the descriptions to the user when choosing a profile."""
+    return radar.list_profiles()
+
+
+@tool
 def run_status() -> dict:
     """[main worker] Current step, step decisions, task statuses and counts. Contains no record contents."""
     return radar.status()
 
 
 @tool
-def create_tasks(step: str, tasks: list[SearchTaskIn] | None = None, group_size: int = 3) -> dict:
-    """[main worker] Create agent tasks for the current step.
-    search: pass `tasks` (one search slice per agent; together they must cover every country in the run).
-    dedup: one task is created automatically.
-    estimate / verify: tasks are created automatically, `group_size` unique targets per task."""
-    return radar.create_tasks(step, tasks, group_size)
+def create_tasks(step: str, tasks: list[SearchTaskIn] | None = None) -> dict:
+    """[main worker] Create agent tasks for the current step, within the run profile's limits.
+    search: pass `tasks` (one search slice per agent, at most max_agents; every country covered).
+    dedup / estimate / verify: tasks are created automatically.
+    Returns task_ids and `spawn`: the agent, model and effort to spawn each subagent with."""
+    return radar.create_tasks(step, tasks)
 
 
 @tool
@@ -120,20 +131,20 @@ def ctgov_search(task_id: str, condition: str, intervention: str = "",
 
 
 @tool
-def fetch_source(url: str) -> dict:
+def fetch_source(task_id: str, url: str) -> dict:
     """Download a web page into the server's source cache and get its source_id.
     Only cached sources can be cited."""
     return radar.fetch_source(url)
 
 
 @tool
-def read_source(source_id: str, start: int = 0, length: int = 6000) -> dict:
+def read_source(task_id: str, source_id: str, start: int = 0, length: int = 6000) -> dict:
     """Read part of a cached source's text."""
     return radar.read_source(source_id, start, length)
 
 
 @tool
-def find_in_source(source_id: str, keyword: str, context_chars: int = 300) -> dict:
+def find_in_source(task_id: str, source_id: str, keyword: str, context_chars: int = 300) -> dict:
     """Find a keyword in a cached source and return snippets around it (use them for exact quotes)."""
     return radar.find_in_source(source_id, keyword, context_chars)
 
@@ -146,7 +157,7 @@ def add_target_record(task_id: str, record: TargetRecordIn) -> dict:
 
 
 @tool
-def get_records(record_ids: list[str]) -> dict:
+def get_records(task_id: str, record_ids: list[str]) -> dict:
     """Get full target records by ID (available after the search step)."""
     return radar.get_records(record_ids)
 
@@ -159,7 +170,7 @@ def submit_clusters(task_id: str, clusters: list[ClusterIn]) -> dict:
 
 
 @tool
-def calc_market(inputs: MarketInputs) -> dict:
+def calc_market(task_id: str, inputs: MarketInputs) -> dict:
     """[estimate] Preview the deterministic demand/revenue calculation (low/base/high)."""
     return radar.calc_market(inputs)
 

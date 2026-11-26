@@ -1,0 +1,144 @@
+# Radar run configuration (harness-independent).
+#
+# Profiles set, per workflow step: how many agents may run, how much work each gets,
+# the model tier and reasoning effort, and the tool-call budget per agent.
+# Tiers (small / medium / large) are mapped to concrete models per harness below,
+# so profiles never name a vendor's model.
+#
+# The MCP server enforces max_agents, work per agent and max_tool_calls.
+# Model and effort are returned to the main agent as a spawn spec; the harness applies them.
+# After changing tiers or the default profile, regenerate harness adapters:
+#   .venv/bin/python scripts/gen_adapters.py
+
+default_profile = "test"
+default_harness = "claude"
+
+[harness.claude]
+small = "haiku"
+medium = "sonnet"
+large = "opus"
+
+# ---------------------------------------------------------------- profiles
+
+[profiles.test]
+description = "Тестовый запуск: несколько агентов Sonnet (поиск, оценка) и Haiku (повторы, проверка), по 2 записи на срез"
+
+[profiles.test.search]
+max_agents = 3
+max_records_per_agent = 2
+tier = "medium"
+effort = "medium"
+max_tool_calls = 30
+
+[profiles.test.dedup]
+max_agents = 1
+tier = "small"
+effort = "low"
+max_tool_calls = 10
+
+[profiles.test.estimate]
+max_agents = 3
+candidates_per_agent = 2
+tier = "medium"
+effort = "medium"
+max_tool_calls = 40
+
+[profiles.test.verify]
+max_agents = 2
+candidates_per_agent = 3
+tier = "small"
+effort = "low"
+max_tool_calls = 30
+
+
+[profiles.economy]
+description = "Экономный: мало агентов, младшие модели, короткие бюджеты"
+
+[profiles.economy.search]
+max_agents = 3
+max_records_per_agent = 3
+tier = "small"
+effort = "low"
+max_tool_calls = 25
+
+[profiles.economy.dedup]
+max_agents = 1
+tier = "small"
+effort = "low"
+max_tool_calls = 10
+
+[profiles.economy.estimate]
+max_agents = 2
+candidates_per_agent = 3
+tier = "medium"
+effort = "low"
+max_tool_calls = 40
+
+[profiles.economy.verify]
+max_agents = 1
+candidates_per_agent = 6
+tier = "small"
+effort = "low"
+max_tool_calls = 40
+
+
+[profiles.standard]
+description = "Стандартный: срез на каждую страну и тип событий, сильная модель для оценки"
+
+[profiles.standard.search]
+max_agents = 6
+max_records_per_agent = 5
+tier = "medium"
+effort = "medium"
+max_tool_calls = 40
+
+[profiles.standard.dedup]
+max_agents = 1
+tier = "medium"
+effort = "medium"
+max_tool_calls = 15
+
+[profiles.standard.estimate]
+max_agents = 5
+candidates_per_agent = 2
+tier = "large"
+effort = "high"
+max_tool_calls = 60
+
+[profiles.standard.verify]
+max_agents = 4
+candidates_per_agent = 3
+tier = "small"
+effort = "medium"
+max_tool_calls = 40
+
+
+[profiles.deep]
+description = "Глубокий: больше срезов и записей, сильные модели на всех шагах"
+
+[profiles.deep.search]
+max_agents = 12
+max_records_per_agent = 8
+tier = "medium"
+effort = "high"
+max_tool_calls = 60
+
+[profiles.deep.dedup]
+max_agents = 1
+tier = "large"
+effort = "high"
+max_tool_calls = 20
+
+[profiles.deep.estimate]
+max_agents = 10
+candidates_per_agent = 1
+tier = "large"
+effort = "high"
+max_tool_calls = 80
+
+[profiles.deep.verify]
+max_agents = 6
+candidates_per_agent = 2
+tier = "medium"
+effort = "high"
+max_tool_calls = 60
