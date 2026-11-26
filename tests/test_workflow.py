@@ -41,6 +41,8 @@ def _record(source_id, **over):
         evidence=[{"claim": "Phase 2 study in mCRPC", "source_id": source_id,
                    "quote": "XYZ-101 in metastatic castration-resistant prostate cancer"}],
         reasoning="Matches the run target (prostate cancer).",
+        handoff={"notes": "Phase 2 trial record; results not yet posted.",
+                 "useful_sources": [{"source_id": source_id, "contains": "trial design and arms"}]},
     )
     data.update(over)
     return TargetRecordIn.model_validate(data)
@@ -49,7 +51,7 @@ def _record(source_id, **over):
 def _estimate(uid, source_id):
     return EstimateIn.model_validate(dict(
         unique_id=uid,
-        cohort={"disease_state": "mCRPC", "prior_therapy": "after ARPI", "criteria": "none"},
+        cohort={"disease_state": "mCRPC", "prior_therapy": "after ARPI", "criteria": "no biomarker selection"},
         regimen="oral daily", clinical_evidence="phase 2 ongoing", comparability="no comparator yet",
         market_inputs={"eligible_patients": _inp(1000), "access_share": _inp(0.6), "prescription_share": _inp(0.2),
                        "treatment_months": _inp(6), "packs_per_month": _inp(1), "price_rub": _inp(40000)},
@@ -57,6 +59,8 @@ def _estimate(uid, source_id):
         main_risk="phase 2 may fail", revisit_condition="phase 2 readout",
         evidence=[{"claim": "Phase 2", "source_id": source_id, "quote": "Phases: PHASE2"}],
         reasoning="test estimate reasoning",
+        data_gaps=["all market inputs are assumptions"],
+        handoff={"notes": "Every market input is an assumption; check Russian epidemiology first."},
     ))
 
 
@@ -103,33 +107,39 @@ def test_full_run_and_gates(radar):
     # Estimate: server computes the market
     (t_es,) = radar.create_tasks("estimate")["task_ids"]
     task = radar.get_task(t_es)
-    assert task["input"]["candidates"][0]["unique_id"] == "U-001"
+    assert task["input"]["items"] == [{"unique_id": "U-001", "name": "XYZ-101"}]
+    item = radar.get_item(t_es, "U-001")
+    assert item["candidate"]["records"][0]["handoff"]["useful_sources"][0]["source_id"] == sid
+    assert item["sources_from_search"][0]["source_id"] == sid
+    with pytest.raises(GateError):
+        radar.get_item(t_es, "U-999")
     res = radar.submit_estimate(t_es, _estimate("U-001", sid))
     assert res["market"]["scenarios"]["base"]["revenue_rub"] == 28_800_000
     assert radar.submit_estimate(t_es, _estimate("U-999", sid))["accepted"] is False
     radar.complete_task(t_es, "Estimated U-001")
     assert radar.complete_step("estimate", "All unique targets estimated (1 of 1).")["passed"]
 
-    # Verify: verifier does not see the estimator's reasoning; auto checks pass
+    # Verify = completeness: verifier doesn't see the estimator's reasoning; automatic checks pass
     (t_vf,) = radar.create_tasks("verify")["task_ids"]
-    item = radar.get_task(t_vf)["input"]["items"][0]
+    item = radar.get_item(t_vf, "U-001")
     assert "reasoning" not in item["estimate"]
-    assert all(c["passed"] for c in item["automatic_checks"])
-    with pytest.raises(ValueError):
-        VerdictIn(unique_id="U-001", status="confirmed",
-                  checks=[{"target": "phase", "result": "contradicted"}])
-    radar.submit_verdict(t_vf, VerdictIn(unique_id="U-001", status="flagged", issues=["price is an assumption"],
-                                         checks=[{"target": "phase", "result": "reproduced", "source_id": sid,
-                                                  "quote": "Phases: PHASE2"},
-                                                 {"target": "price", "result": "not_reproduced"}]))
-    radar.complete_task(t_vf, "Verified U-001")
-    assert radar.complete_step("verify", "One target verified, flagged for assumed price.")["passed"]
+    assert all(c["passed"] for c in item["automatic_checks"]), item["automatic_checks"]
+    with pytest.raises(ValueError):  # a missing item can't be 'complete'
+        VerdictIn(unique_id="U-001", status="complete", checklist=[{"item": "cohort", "result": "missing"}])
+    with pytest.raises(ValueError):  # 'incomplete' must say what is missing
+        VerdictIn(unique_id="U-001", status="incomplete", checklist=[{"item": "cohort", "result": "unclear"}])
+    radar.submit_verdict(t_vf, VerdictIn(unique_id="U-001", status="incomplete",
+                                         checklist=[{"item": "candidate identified", "result": "present"},
+                                                    {"item": "price source", "result": "missing"}],
+                                         missing=["price per pack has no source"]))
+    radar.complete_task(t_vf, "Checked U-001")
+    assert radar.complete_step("verify", "One dossier checked: incomplete, price has no source.")["passed"]
 
-    # Final: flagged candidate needs an explicit reason
+    # Final: an incomplete dossier needs an explicit reason
     assert radar.submit_release([ReleaseItem(unique_id="U-001", rank=1,
                                              selection_rationale="only candidate")])["accepted"] is False
     assert radar.submit_release([ReleaseItem(unique_id="U-001", rank=1, selection_rationale="only candidate",
-                                             accept_flag_reason="POC test")])["accepted"]
+                                             accept_incomplete_reason="POC test")])["accepted"]
     final = radar.complete_step("final", "Released the single candidate for the test.")
     assert final["passed"] and final["next_step"] == "done"
 
@@ -144,7 +154,7 @@ def test_full_run_and_gates(radar):
         "intake", "search", "dedup", "estimate", "verify", "final"]
 
 
-def test_profile_limits_and_tool_budget(radar):
+def test_profile_limits_and_call_counting(radar):
     start = radar.start_run(RunSpec(target="prostate cancer", period_from="2026-09-01", period_to="2026-11-25",
                                     countries=["US"], profile="test"))
     assert start["profile"] == "test" and start["search_limits"]["max_agents"] == 3
@@ -154,11 +164,10 @@ def test_profile_limits_and_tool_budget(radar):
         radar.create_tasks("search", [SearchTaskIn(country="US", focus=f"slice {i}") for i in range(4)])
 
     res = radar.create_tasks("search", [SearchTaskIn(country="US", focus="trials")])
-    assert res["spawn"] == {"agent": "radar-search", "model": "sonnet", "tier": "medium", "effort": "medium",
-                            "max_tool_calls_per_agent": 30}
+    assert res["spawn"] == {"agent": "radar-search", "model": "sonnet", "tier": "medium", "effort": "medium"}
     (task_id,) = res["task_ids"]
     task = radar.get_task(task_id)
-    assert task["budget"]["max_records"] == 2 and task["budget"]["max_tool_calls"] == 30
+    assert task["max_records"] == 2 and "budget" not in task
 
     # Records per agent come from the profile (2 in 'test')
     sid = radar.store.add_source(radar.store.active_run(), "https://clinicaltrials.gov/study/NCT01234567",
@@ -167,11 +176,10 @@ def test_profile_limits_and_tool_budget(radar):
     assert radar.add_target_record(task_id, _record(sid))["accepted"]
     assert radar.add_target_record(task_id, _record(sid))["accepted"] is False
 
-    # Tool budget: 30 calls allowed, the 31st is refused
-    for _ in range(30):
-        radar.charge(task_id)
-    with pytest.raises(GateError, match="budget"):
-        radar.charge(task_id)
+    # Research calls are counted for the report, never refused
+    for _ in range(100):
+        radar.count_call(task_id)
+    assert radar.store.task(radar.store.active_run(), task_id)["tool_calls"] == 100
 
 
 def test_unknown_profile_and_too_few_search_agents(radar):
@@ -199,3 +207,36 @@ def test_estimate_tasks_respect_max_agents(radar):
     res = radar.create_tasks("estimate")
     assert len(res["task_ids"]) == 2 and res["warnings"]  # 5 candidates over 2 agents -> 3 per agent
     assert res["spawn"]["model"] == "sonnet"
+
+
+def test_only_research_calls_are_counted():
+    from radar_mcp.engine import NOT_COUNTED_TOOLS
+    assert {"add_target_record", "submit_clusters", "submit_estimate", "submit_verdict",
+            "get_task", "get_item", "complete_task"} <= NOT_COUNTED_TOOLS
+
+
+def test_complete_verdict_refused_when_automatic_check_fails(radar):
+    radar.start_run(RunSpec(target="prostate cancer", period_from="2026-09-01", period_to="2026-11-25",
+                            countries=["US"]))
+    run_id = radar.store.active_run()
+    (t,) = radar.create_tasks("search", [SearchTaskIn(country="US", focus="trials")])["task_ids"]
+    sid = radar.store.add_source(run_id, "https://clinicaltrials.gov/study/NCT01234567", "XYZ-101", "ctgov",
+                                 SOURCE_TEXT)
+    rid = radar.add_target_record(t, _record(sid))["record_id"]
+    radar.complete_task(t, "one record found")
+    radar.complete_step("search", "Search done for the test candidate.")
+    (t,) = radar.create_tasks("dedup")["task_ids"]
+    radar.submit_clusters(t, [ClusterIn(member_record_ids=[rid], canonical_name="XYZ-101", rationale="single")])
+    radar.complete_task(t, "one cluster made")
+    radar.complete_step("dedup", "Single record, single candidate.")
+    (t,) = radar.create_tasks("estimate")["task_ids"]
+    est = _estimate("U-001", sid).model_copy(update={"data_gaps": []})  # assumptions but no gaps listed
+    radar.submit_estimate(t, est)
+    radar.complete_task(t, "estimated U-001")
+    radar.complete_step("estimate", "Estimated the single candidate.")
+    (t,) = radar.create_tasks("verify")["task_ids"]
+    checks = {c["check"]: c["passed"] for c in radar.get_item(t, "U-001")["automatic_checks"]}
+    assert checks["assumptions are reflected in data_gaps"] is False
+    res = radar.submit_verdict(t, VerdictIn(unique_id="U-001", status="complete",
+                                            checklist=[{"item": "all", "result": "present"}]))
+    assert res["accepted"] is False

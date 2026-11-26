@@ -46,8 +46,8 @@ More diagrams are in `workflow-schema.md`: step order and gates, one agent task 
 
 ## Run profiles (F2)
 
-`radar.toml` sets, per step: the maximum number of agents, the work per agent, the model tier, the effort and the tool-call budget.
-- The server enforces agent count, work per agent and tool budget.
+`radar.toml` sets, per step: the maximum number of agents, the work per agent, the model tier and the effort.
+- The server enforces agent count and work per agent. Tool calls aren't limited, only counted (D17).
 - The main agent spawns each subagent with the model and effort from the `spawn` spec returned by `create_tasks`.
 
 Default profile **`test`** (for the first trial run):
@@ -57,7 +57,7 @@ Default profile **`test`** (for the first trial run):
 | search | 3 (one per country) | 2 records | Sonnet | medium | 30 |
 | dedup | 1 | all records | Haiku | low | 10 |
 | estimate | 3 | 2 candidates | Sonnet | medium | 40 |
-| verify | 2 | 3 candidates | Haiku | low | 30 |
+| verify (completeness) | 2 | 3 candidates | Haiku | low | 30 (research only) |
 | final | main agent | 1–5 picks | session model | — | — |
 
 At most 6 records, so at most 6 candidates. Other profiles: `economy`, `standard`, `deep`.
@@ -75,7 +75,7 @@ At most 6 records, so at most 6 candidates. Other profiles: `economy`, `standard
    ```
    .venv/bin/python scripts/run_report.py
    ```
-   It covers steps and decisions, each task's tool calls against its budget, rejections grouped by reason, gate failures, search output and estimates. It is saved as `runs/<run_id>/run_report.md`.
+   It covers steps and decisions, each task's research calls, rejections grouped by reason, gate failures, search output and estimates. It is saved as `runs/<run_id>/run_report.md`.
 
 Results are in `runs/<run_id>/`:
 - `artifacts/`: `run_spec.json` (including the resolved profile), `all_targets.json`, `unique_targets.json`, `estimated_targets.json`, `verified_targets.json`, `release.json`, `release.md`
@@ -98,6 +98,14 @@ To change agent instructions, edit `adapters/agents/*.md` and run `.venv/bin/pyt
 | W8 | The low/high scenarios set *all* inputs to their low/high at once | This gives extreme bounds |
 | W9 | Rule-breaking calls are returned as normal results with an `error` field, not MCP errors | Agents may ignore them |
 
+## Run 1 results
+
+See `poc-run-1.md`: findings, context usage per agent, and the fixes (per-item input, no call limits, completeness verification, handoff fields).
+
+## Run 2 results
+
+See `poc-run-2.md`: the first full run through release; the run 1 fixes work. New weak spots: the quote check doesn't check the number, estimator context reaches 214 K, and large `submit_estimate` payloads fail JSON parsing.
+
 ## What to watch during the test run
 
 - [ ] Do search agents stay inside their slice and find **events** in the period, or do they just record updated trials?
@@ -110,6 +118,6 @@ To change agent instructions, edit `adapters/agents/*.md` and run `.venv/bin/pyt
 - [ ] Main agent: does it keep to counts, or start reading records? Does it pass only `task_id` to subagents?
 - [ ] Context: does any agent hit compaction?
 - [ ] Time and cost per step (Claude Code's usage display; tool calls per task in `run_report.py`), and the number of manual interventions.
-- [ ] Do Haiku agents (dedup, verify) do their jobs, or do they rubber-stamp? Are the budgets too tight or too loose?
+- [ ] Do Haiku agents (dedup, verify) do their jobs, or do they rubber-stamp? How many research calls does each agent make without limits?
 - [ ] Did the main agent spawn every subagent with the model and effort from `spawn`?
 - [ ] Is `release.md` understandable to a business reader? Can every statement be traced back through `log.jsonl` and the artifacts?

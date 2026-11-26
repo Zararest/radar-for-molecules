@@ -46,6 +46,20 @@ class Evidence(BaseModel):
     quote: str = Field(min_length=10, description="Дословная цитата из источника, подтверждающая утверждение")
 
 
+class SourceNote(BaseModel):
+    source_id: str = Field(description="ID источника из кэша сервера (S-xxxx)")
+    contains: str = Field(min_length=5, description="Что полезного в этом источнике для следующих шагов")
+
+
+class Handoff(BaseModel):
+    """What the next steps' agents should know. Passed on with the record by the server."""
+
+    notes: str = Field(min_length=20, description="Главное, что следующему агенту нужно знать об этой записи")
+    useful_sources: list[SourceNote] = Field(
+        default_factory=list, description="Источники в кэше, которые стоит читать дальше (не загружать заново)")
+    open_questions: list[str] = Field(default_factory=list, description="Что выяснить не удалось")
+
+
 class TargetRecordIn(BaseModel):
     """A finding of a search agent -> all_targets."""
 
@@ -69,8 +83,18 @@ class TargetRecordIn(BaseModel):
     registry_id: str | None = None
     summary: str = Field(min_length=20, description="Что это за кандидат (развёрнутое объяснение)")
     results: str | None = Field(default=None, description="Полученные результаты/эксперименты, если есть")
+    line_of_therapy: str | None = Field(default=None, description="Линия терапии")
+    biomarkers: str | None = Field(default=None, description="Биомаркеры отбора пациентов")
+    comparator: str | None = Field(default=None, description="С чем сравнивают (контрольная группа)")
+    study_design: str | None = Field(default=None, description="Дизайн: рандомизация, ослепление, число групп")
+    enrollment: int | None = Field(default=None, ge=0, description="Число пациентов")
+    primary_endpoints: str | None = Field(default=None, description="Первичные конечные точки")
+    trial_status: str | None = Field(default=None, description="Статус исследования (набор, завершено, остановлено)")
+    developer_partners: str | None = Field(
+        default=None, description="Разработчик, партнёры и лицензиаты по территориям (важно для прав)")
     evidence: list[Evidence] = Field(min_length=1)
     reasoning: str = Field(min_length=10, description="Почему находка относится к цели запуска")
+    handoff: Handoff
 
 
 class ClusterIn(BaseModel):
@@ -78,6 +102,7 @@ class ClusterIn(BaseModel):
     canonical_name: str = Field(min_length=2)
     aliases: list[str] = Field(default_factory=list)
     rationale: str = Field(min_length=5, description="Почему эти записи - один кандидат (или почему запись одна)")
+    notes_for_estimators: str = Field(default="", description="Что важно знать оценщику о кандидате в целом")
 
 
 class MarketInput(BaseModel):
@@ -160,29 +185,30 @@ class EstimateIn(BaseModel):
     data_gaps: list[str] = Field(default_factory=list)
     evidence: list[Evidence] = Field(min_length=1)
     reasoning: str = Field(min_length=10)
+    handoff: Handoff
 
 
-class ClaimCheck(BaseModel):
-    target: str = Field(description="Что проверялось: поле или утверждение")
-    result: Literal["reproduced", "not_reproduced", "contradicted", "unverifiable"]
+class ChecklistItem(BaseModel):
+    item: str = Field(description="Пункт чек-листа полноты из brief")
+    result: Literal["present", "missing", "unclear"]
     note: str = ""
-    source_id: str | None = None
-    quote: str | None = None
 
 
 class VerdictIn(BaseModel):
+    """Completeness verdict: is all information present and checkable? Not a re-check of each claim."""
+
     unique_id: str
-    status: Literal["confirmed", "flagged"]
-    checks: list[ClaimCheck] = Field(min_length=1)
-    issues: list[str] = Field(default_factory=list)
+    status: Literal["complete", "incomplete"]
+    checklist: list[ChecklistItem] = Field(min_length=1)
+    missing: list[str] = Field(default_factory=list, description="Чего не хватает, чтобы досье можно было проверить")
 
     @model_validator(mode="after")
     def _consistency(self) -> "VerdictIn":
-        bad = [c for c in self.checks if c.result in ("not_reproduced", "contradicted")]
-        if bad and self.status != "flagged":
-            raise ValueError("a check is not_reproduced/contradicted, so status must be 'flagged'")
-        if self.status == "flagged" and not self.issues:
-            raise ValueError("a flagged verdict needs at least one issue")
+        gaps = [c for c in self.checklist if c.result != "present"]
+        if gaps and self.status != "incomplete":
+            raise ValueError("a checklist item is missing/unclear, so status must be 'incomplete'")
+        if self.status == "incomplete" and not self.missing:
+            raise ValueError("an incomplete verdict must list what is missing")
         return self
 
 
@@ -190,6 +216,6 @@ class ReleaseItem(BaseModel):
     unique_id: str
     rank: int = Field(ge=1)
     selection_rationale: str = Field(min_length=10)
-    accept_flag_reason: str | None = Field(
-        default=None, description="Обязательно, если у кандидата есть флаг верификатора"
+    accept_incomplete_reason: str | None = Field(
+        default=None, description="Обязательно, если верификатор признал досье неполным"
     )

@@ -25,14 +25,20 @@ OUTPUT_SCHEMAS = {
     "estimate": EstimateIn,
     "verify": VerdictIn,
 }
-UNCHARGED_TOOLS = {"get_task", "complete_task"}
+# Research calls are counted per task for the run report. Nothing is limited (D17): run 1 showed that
+# hard call limits blocked agents from handing in their work.
+NOT_COUNTED_TOOLS = {"get_task", "get_item", "complete_task", "add_target_record", "submit_clusters",
+                     "calc_market", "submit_estimate", "submit_verdict"}
 STEP_TOOLS = {
     "search": ["ctgov_search", "fetch_source", "read_source", "find_in_source", "add_target_record", "complete_task"],
     "dedup": ["get_records", "submit_clusters", "complete_task"],
-    "estimate": ["get_records", "read_source", "find_in_source", "fetch_source", "calc_market",
+    "estimate": ["get_item", "read_source", "find_in_source", "fetch_source", "calc_market",
                  "submit_estimate", "complete_task"],
-    "verify": ["get_records", "read_source", "find_in_source", "fetch_source", "submit_verdict", "complete_task"],
+    "verify": ["get_item", "read_source", "find_in_source", "submit_verdict", "complete_task"],
 }
+# Fields of an estimate that must carry content (an explicit "no data" counts as content).
+ESTIMATE_TEXT_FIELDS = ["regimen", "clinical_evidence", "comparability", "patents_rights",
+                        "main_reason", "main_risk", "revisit_condition"]
 
 
 def _in_period(date: str, start: str, end: str) -> bool:
@@ -60,16 +66,12 @@ class Radar:
     def _limits(self, run_id: str, step: str) -> dict:
         return self.store.spec(run_id)["limits"][step]
 
-    def charge(self, task_id: str) -> None:
-        """Count one tool call against the task's budget; refuse once the budget is used up."""
+    def count_call(self, task_id: str) -> None:
+        """Count one research call of a task (for the run report). The task's step must be open."""
         run_id = self._run()
         task = self.store.task(run_id, task_id)
         self.store.require_step(run_id, task["step"])
-        budget = task["payload"]["limits"]["max_tool_calls"]
-        used = self.store.count_tool_call(run_id, task_id)
-        if used > budget:
-            raise GateError(f"Tool budget of task {task_id} is used up ({budget} calls). "
-                            "Submit what you already have and call complete_task with an honest summary.")
+        self.store.count_tool_call(run_id, task_id)
 
     def _quote_error(self, run_id: str, source_id: str | None, quote: str | None, label: str) -> str | None:
         if not source_id:
@@ -80,6 +82,10 @@ class Radar:
         if quote and not sources.quote_in_text(quote, src["text"]):
             return f"{label}: the quote was not found in {source_id}. Copy the text exactly (use find_in_source)."
         return None
+
+    def _handoff_errors(self, run_id: str, handoff) -> list[str]:
+        return [f"handoff.useful_sources: {s.source_id} is not in the server cache."
+                for s in handoff.useful_sources if not self.store.source(run_id, s.source_id)]
 
     def _evidence_errors(self, run_id: str, evidence: list[Evidence]) -> list[str]:
         errors = []
@@ -157,7 +163,7 @@ class Radar:
                 "unique_targets": len(self._clusters(run_id)),
                 "estimates": len(self.store.records(run_id, "estimate")),
                 "verdicts": len(verdicts),
-                "flagged": sum(1 for v in verdicts if v["status"] == "flagged"),
+                "incomplete": sum(1 for v in verdicts if v["status"] == "incomplete"),
             },
             "run_dir": str(self.store.run_dir(run_id)),
         }
@@ -171,7 +177,6 @@ class Radar:
             raise GateError(f"Tasks for '{step}' already exist. Re-spawn agents for open tasks instead.")
         spec = self.store.spec(run_id)
         limits = self._limits(run_id, step)
-        task_limits = {"max_tool_calls": limits["max_tool_calls"]}
         created, warnings = [], []
         if step == "search":
             if not tasks:
@@ -182,15 +187,14 @@ class Radar:
             for t in tasks:
                 if t.country not in spec["countries"]:
                     raise GateError(f"Country {t.country} is not in the run spec {spec['countries']}.")
-                payload = t.model_dump() | {"max_records": limits["max_records_per_agent"] or 5,
-                                            "limits": task_limits}
+                payload = t.model_dump() | {"max_records": limits["max_records_per_agent"] or 5}
                 payload["period_from"] = payload["period_from"] or spec["period_from"]
                 payload["period_to"] = payload["period_to"] or spec["period_to"]
                 if payload["period_from"] < spec["period_from"] or payload["period_to"] > spec["period_to"]:
                     raise GateError("A search slice period must lie inside the run period.")
                 created.append(self.store.add_task(run_id, step, payload))
         elif step == "dedup":
-            created.append(self.store.add_task(run_id, step, {"limits": task_limits}))
+            created.append(self.store.add_task(run_id, step, {}))
         else:  # estimate / verify: split candidates over at most max_agents tasks
             if step == "estimate":
                 ids = [c["unique_id"] for c in self._clusters(run_id)]
@@ -203,8 +207,7 @@ class Radar:
                 warnings.append(f"{len(ids)} candidates over max {limits['max_agents']} agents: {group} per agent "
                                 f"instead of {per_agent}. Context per agent will be larger.")
             for i in range(0, len(ids), group or 1):
-                created.append(self.store.add_task(run_id, step, {"unique_ids": ids[i:i + group],
-                                                                  "limits": task_limits}))
+                created.append(self.store.add_task(run_id, step, {"unique_ids": ids[i:i + group]}))
         return {"step": step, "task_ids": created, "warnings": warnings,
                 "spawn": spawn_spec(step, limits, spec["models"]),
                 "next": "Spawn one subagent per task_id with the agent, model and effort from 'spawn', in parallel."}
@@ -295,25 +298,21 @@ class Radar:
                     "already_submitted": [{"record_id": t["record_id"], "drug_name": t["drug_name"]} for t in mine]}
         elif step == "dedup":
             data = {"records": [{k: t.get(k) for k in DEDUP_VIEW_FIELDS} for t in self._targets(run_id)]}
-        elif step == "estimate":
+        elif step in ("estimate", "verify"):
+            # Only the list here: full content comes one candidate at a time from get_item, so no single
+            # response grows too large for the harness (run 1: a 64 KB get_task was unreadable for the agent).
+            clusters = {c["unique_id"]: c for c in self._clusters(run_id)}
             data = {"run_target": spec["target"], "run_comments": spec["comments"],
-                    "candidates": [self._candidate_view(run_id, uid) for uid in payload["unique_ids"]]}
-        elif step == "verify":
-            estimates = self._by_unique(run_id, "estimate")
-            items = []
-            for uid in payload["unique_ids"]:
-                est = {k: v for k, v in estimates[uid].items() if k != "reasoning"}  # isolation: no author reasoning
-                items.append({"estimate": est, "candidate": self._candidate_view(run_id, uid),
-                              "automatic_checks": self._auto_checks(run_id, estimates[uid])})
-            data = {"items": items}
+                    "items": [{"unique_id": uid, "name": clusters[uid]["canonical_name"]}
+                              for uid in payload["unique_ids"]],
+                    "next": "Call get_item(task_id, unique_id) for each item, one at a time."}
         else:
             raise GateError(f"Step '{step}' has no agent tasks.")
-        budget = {"max_tool_calls": payload["limits"]["max_tool_calls"], "used": task["tool_calls"],
-                  "note": "get_task and complete_task are free; every other tool call counts."}
+        out = {"task_id": task_id, "step": step}
         if step == "search":
-            budget["max_records"] = payload["max_records"]
-        return {
-            "task_id": task_id, "step": step, "budget": budget, "brief": self._brief(run_id, step), "input": data,
+            out["max_records"] = payload["max_records"]
+        return out | {
+            "brief": self._brief(run_id, step), "input": data,
             "output_schema": OUTPUT_SCHEMAS[step].model_json_schema(), "allowed_tools": STEP_TOOLS[step],
         }
 
@@ -324,14 +323,64 @@ class Radar:
                 "dedup_rationale": cluster["rationale"],
                 "records": [members[r] for r in cluster["member_record_ids"]]}
 
-    def _auto_checks(self, run_id: str, estimate: dict) -> list[dict]:
+    def get_item(self, task_id: str, unique_id: str) -> dict:
+        """One candidate's full package for an estimate or verify task."""
+        run_id = self._run()
+        task = self.store.task(run_id, task_id)
+        step = task["step"]
+        self.store.require_step(run_id, step)
+        if step not in ("estimate", "verify") or unique_id not in task["payload"]["unique_ids"]:
+            raise GateError(f"{unique_id} is not an item of task {task_id}.")
+        candidate = self._candidate_view(run_id, unique_id)
+        if step == "estimate":
+            return {"candidate": candidate, "sources_from_search": self._source_titles(run_id, candidate)}
+        estimate = self._by_unique(run_id, "estimate")[unique_id]
+        return {
+            "estimate": {k: v for k, v in estimate.items() if k != "reasoning"},  # isolation: no author reasoning
+            "candidate": candidate,
+            "automatic_checks": self.completeness_checks(run_id, estimate, candidate),
+        }
+
+    def _source_titles(self, run_id: str, candidate: dict) -> list[dict]:
+        ids = []
+        for rec in candidate["records"]:
+            ids += [ev["source_id"] for ev in rec["evidence"]]
+            ids += [s["source_id"] for s in rec.get("handoff", {}).get("useful_sources", [])]
+        out = []
+        for sid in dict.fromkeys(ids):
+            src = self.store.source(run_id, sid)
+            if src:
+                out.append({"source_id": sid, "title": src["title"], "url": src["url"], "length": len(src["text"])})
+        return out
+
+    def completeness_checks(self, run_id: str, estimate: dict, candidate: dict) -> list[dict]:
+        """Deterministic part of verification: is everything present and traceable?"""
         checks = []
-        for ev in estimate["evidence"]:
-            err = self._quote_error(run_id, ev["source_id"], ev["quote"], "evidence")
-            checks.append({"check": "quote_in_source", "claim": ev["claim"], "passed": err is None, "detail": err})
+
+        def add(name: str, passed: bool, detail) -> None:
+            checks.append({"check": name, "passed": passed, "detail": detail})
+
+        bad_quotes = []
+        for owner, evidence in [("estimate", estimate["evidence"])] + [
+                (r["record_id"], r["evidence"]) for r in candidate["records"]]:
+            for ev in evidence:
+                err = self._quote_error(run_id, ev["source_id"], ev["quote"], owner)
+                if err:
+                    bad_quotes.append(err)
+        add("every quote found in its cached source", not bad_quotes, bad_quotes or "ok")
         recomputed = market.compute(MarketInputs.model_validate(estimate["market_inputs"]))
-        checks.append({"check": "market_recomputed", "passed": recomputed["scenarios"] == estimate["market"]["scenarios"],
-                       "detail": recomputed["scenarios"]})
+        add("market numbers match the script", recomputed["scenarios"] == estimate["market"]["scenarios"],
+            recomputed["scenarios"]["base"])
+        empty = [f for f in ESTIMATE_TEXT_FIELDS if len(str(estimate.get(f) or "").strip()) < 5]
+        empty += [f"cohort.{k}" for k, v in estimate["cohort"].items() if len(str(v or "").strip()) < 5]
+        add("required estimate fields are filled (an explicit 'no data' counts)", not empty, empty or "ok")
+        assumed = estimate["market"]["assumption_inputs"]
+        add("market inputs: sourced or explained assumptions", True,
+            f"{6 - len(assumed)} sourced, {len(assumed)} assumptions: {assumed}")
+        add("assumptions are reflected in data_gaps", not assumed or bool(estimate["data_gaps"]),
+            f"{len(estimate['data_gaps'])} data gaps listed")
+        no_date = [r["record_id"] for r in candidate["records"] if not r.get("event_date")]
+        add("every found record has an event date", not no_date, no_date or "ok")
         return checks
 
     def complete_task(self, task_id: str, summary: str) -> dict:
@@ -425,6 +474,7 @@ class Radar:
         if record.registry.lower().startswith("clinicaltrials") and not re.fullmatch(r"NCT\d{8}", record.registry_id or ""):
             errors.append("registry_id must look like NCT######## for ClinicalTrials.gov.")
         errors += self._evidence_errors(run_id, record.evidence)
+        errors += self._handoff_errors(run_id, record.handoff)
         if record.registry_id and not errors:
             texts = [self.store.source(run_id, ev.source_id)["text"] for ev in record.evidence]
             if not any(sources.quote_in_text(record.registry_id, t) for t in texts):
@@ -471,7 +521,7 @@ class Radar:
         task = self._task_for_step(run_id, task_id, "estimate")
         if estimate.unique_id not in task["payload"]["unique_ids"]:
             return {"accepted": False, "errors": [f"{estimate.unique_id} is not assigned to {task_id}."]}
-        errors = self._evidence_errors(run_id, estimate.evidence)
+        errors = self._evidence_errors(run_id, estimate.evidence) + self._handoff_errors(run_id, estimate.handoff)
         for name, inp in estimate.market_inputs:
             err = self._quote_error(run_id, inp.source_id, inp.quote, f"market_inputs.{name}")
             if err:
@@ -498,13 +548,13 @@ class Radar:
         task = self._task_for_step(run_id, task_id, "verify")
         if verdict.unique_id not in task["payload"]["unique_ids"]:
             return {"accepted": False, "errors": [f"{verdict.unique_id} is not assigned to {task_id}."]}
-        errors = []
-        for i, c in enumerate(verdict.checks):
-            err = self._quote_error(run_id, c.source_id, c.quote, f"checks[{i}]")
-            if err:
-                errors.append(err)
-        if errors:
-            return {"accepted": False, "errors": errors}
+        estimate = self._by_unique(run_id, "estimate")[verdict.unique_id]
+        failed = [c["check"] for c in self.completeness_checks(run_id, estimate,
+                                                               self._candidate_view(run_id, verdict.unique_id))
+                  if not c["passed"]]
+        if failed and verdict.status == "complete":
+            return {"accepted": False, "errors": [f"Automatic checks failed ({failed}), so status must be "
+                                                  "'incomplete' with these gaps listed in 'missing'."]}
         self.store.delete_records(run_id, "verdict", verdict.unique_id)
         rid = self.store.add_record(run_id, "verdict", "V", task_id, verdict.unique_id, verdict.model_dump())
         return {"accepted": True, "record_id": rid}
@@ -528,7 +578,7 @@ class Radar:
                 "recommendation": e["recommendation"], "main_reason": e["main_reason"], "main_risk": e["main_risk"],
                 "revenue_base_rub": e["market"]["scenarios"]["base"]["revenue_rub"],
                 "assumption_inputs": e["market"]["assumption_inputs"], "data_gaps": len(e["data_gaps"]),
-                "verdict": v.get("status"), "verdict_issues": v.get("issues", []),
+                "verdict": v.get("status"), "verdict_missing": v.get("missing", []),
             })
         return {"candidates": rows}
 
@@ -546,8 +596,9 @@ class Radar:
         for it in items:
             if it.unique_id not in estimates:
                 errors.append(f"{it.unique_id} has no estimate.")
-            elif verdicts.get(it.unique_id, {}).get("status") == "flagged" and not it.accept_flag_reason:
-                errors.append(f"{it.unique_id} is flagged by a verifier: give accept_flag_reason or pick another.")
+            elif verdicts.get(it.unique_id, {}).get("status") == "incomplete" and not it.accept_incomplete_reason:
+                errors.append(f"{it.unique_id} has an incomplete dossier: give accept_incomplete_reason "
+                              "or pick another candidate.")
         if errors:
             return {"accepted": False, "errors": errors}
         self.store.delete_records(run_id, "release")

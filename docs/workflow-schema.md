@@ -76,7 +76,7 @@ flowchart TB
     DD -- writes --> C[("clusters")]
     C -. "own candidates only" .-> ES["radar-estimate"]
     ES -- writes --> E[("estimates")]
-    E -. "own estimates,<br/>without author reasoning" .-> VF["radar-verify"]
+    E -. "own estimates via get_item,<br/>without author reasoning" .-> VF["radar-verify"]
     VF -- writes --> V[("verdicts")]
     V -. "summary table<br/>(final step only)" .-> MA["Main agent"]
 ```
@@ -144,6 +144,6 @@ Records are never deleted between steps. Any line of `release.md` can be followe
 | 1 Search | Country and period inside the slice; quote found in source; registry ID in source; record limit | Which events are relevant; filling in the fields |
 | 2 Dedup | Every record in exactly one cluster | Which records are the same drug |
 | 3 Estimate | Quotes; every market input sourced or marked as an assumption; **revenue calculation** | Cohort, competitors, alternatives in Russia, rights, recommendation |
-| 4 Verify | Quotes re-checked; market recomputed; any non-reproduced check sets the flag | Can the claims be reproduced? Is the estimate consistent? |
-| 5 Final | 1–5 items; ranks 1..N; a flagged candidate needs a reason | Which candidates make the release |
+| 4 Verify (completeness) | Quotes found; market recomputed; required fields filled; assumptions listed as gaps; records dated. Any failure forces `incomplete`. | Checklist: is everything present and checkable? |
+| 5 Final | 1–5 items; ranks 1..N; an incomplete dossier needs a reason | Which candidates make the release |
 | Every gate | All tasks completed; artifact complete; decision written | — |

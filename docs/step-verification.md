@@ -1,5 +1,7 @@
 # Step verification: design proposal
 
+> **Update (run 1, D15):** the verify step was redefined as a completeness check, "everything is present and checkable". Re-checking each claim is no longer its job. Per-claim reproduction described below is kept as a reference for an optional later step (F3).
+
 Status: **proposal** (not yet accepted). Date: 2026-11-25. Related decisions: D4, D5 and D8 in `decisions.md`.
 
 ## Idea

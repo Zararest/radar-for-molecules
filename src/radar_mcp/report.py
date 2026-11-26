@@ -9,7 +9,7 @@ ACTION_RU = {
     "watch": "Наблюдать",
     "deprioritize": "Снизить приоритет",
 }
-VERDICT_RU = {"confirmed": "подтверждено", "flagged": "есть флаг", None: "нет вердикта"}
+VERDICT_RU = {"complete": "досье полное, всё можно проверить", "incomplete": "досье неполное", None: "нет вердикта"}
 
 
 def _rub(x: float) -> str:
@@ -41,11 +41,11 @@ def render_release(spec: dict, run_id: str, artifact: dict) -> str:
             f"- Главный риск: {est['main_risk']}",
             f"- Условие пересмотра: {est['revisit_condition']}",
             f"- Почему выбран: {sel['selection_rationale']}",
-            f"- Верификация: {VERDICT_RU.get(ver.get('status'))}"
-            + (f" — {'; '.join(ver.get('issues', []))}" if ver.get("issues") else ""),
+            f"- Полнота: {VERDICT_RU.get(ver.get('status'))}"
+            + (f" — не хватает: {'; '.join(ver.get('missing', []))}" if ver.get("missing") else ""),
         ]
-        if sel.get("accept_flag_reason"):
-            lines.append(f"- Почему принят несмотря на флаг: {sel['accept_flag_reason']}")
+        if sel.get("accept_incomplete_reason"):
+            lines.append(f"- Почему выбран, несмотря на неполное досье: {sel['accept_incomplete_reason']}")
         lines += [
             "",
             "**Когорта:** " + f"{est['cohort']['disease_state']}; {est['cohort']['prior_therapy']}; {est['cohort']['criteria']}",

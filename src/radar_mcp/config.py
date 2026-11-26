@@ -1,4 +1,4 @@
-"""Run profiles from radar.toml: per-step agent limits, model tiers, effort, tool budgets."""
+"""Run profiles from radar.toml: per-step agent count, work per agent, model tier and effort."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ class StepLimits(BaseModel):
     max_agents: int = Field(ge=1, le=50)
     tier: Tier
     effort: Effort
-    max_tool_calls: int = Field(ge=3, le=500)
     max_records_per_agent: int | None = Field(default=None, ge=1, le=50)   # search
     candidates_per_agent: int | None = Field(default=None, ge=1, le=20)    # estimate / verify
 
@@ -61,5 +60,4 @@ def spawn_spec(step: str, limits: dict, models: dict[str, str]) -> dict:
         "model": models[limits["tier"]],
         "tier": limits["tier"],
         "effort": limits["effort"],
-        "max_tool_calls_per_agent": limits["max_tool_calls"],
     }

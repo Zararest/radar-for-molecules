@@ -130,15 +130,42 @@ The workflow proposal is in `workflow.md`. The review with suggested changes is 
 
 ## D14. Run profiles (F2)
 
-Agent count, work per agent, model tier, effort and tool-call budget are set per step by a profile in `radar.toml`.
+Agent count, work per agent, model tier and effort are set per step by a profile in `radar.toml`.
 
 - **Enforced by the MCP server:**
   - number of tasks (agents)
   - work per task
-  - tool calls per task (every research tool takes a `task_id`)
 - **Applied by the harness:** model and effort, through the spawn spec returned by `create_tasks`. Generated adapters set the default model.
 - Profiles use tiers (`small` / `medium` / `large`); a mapping per harness turns a tier into a model.
 - The profile is copied into the run spec at `start_run`, so later config changes don't affect a running run.
+
+## D15. Verification is a completeness check
+
+The verify step answers one question: **is all information present, and can every fact be checked through its source?**
+It doesn't re-check each claim on its merits.
+- **Script checks:** quotes are in their sources, the market matches the script, required fields are filled, assumptions appear in the data gaps, records have dates.
+- **Agent:** a checklist; each item is present, missing or unclear.
+- **Verdict:** `complete` or `incomplete`, with what to add.
+
+Re-checking results against sources may become a separate, optional step (F3). Source: run 1 findings (`poc-run-1.md`).
+
+## D16. Handoff between steps
+
+Every search record and every estimate carries a required `handoff` block for the next agent: notes, useful cached sources, open questions.
+Search records also have structured trial and rights fields. The server passes them on through `get_item`, so later agents don't search again for what earlier agents already found.
+
+## D17. No hard limit on tool calls
+
+Tool calls aren't limited by the server. Economy is asked for in the agents' instructions:
+- read cached sources before searching again
+- prefer targeted lookups
+- record a gap instead of searching endlessly
+
+The server still **counts** each task's research calls (`ctgov_search`, `fetch_source`, `read_source`, `find_in_source`, `get_records`) for the run report.
+
+**Why:** in run 1, hard per-agent call limits blocked agents from handing in finished work (`poc-run-1.md`, V2).
+
+**Still limited by the profile:** the number of agents and the work per agent.
 
 ---
 

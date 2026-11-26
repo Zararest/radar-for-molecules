@@ -89,8 +89,8 @@
 
     <rect x="860" y="166" width="160" height="66" rx="8" fill="#FFFFFF" stroke="#6B5BD2" stroke-width="1.5"/>
     <text x="940" y="188" class="t b" text-anchor="middle">N × radar-verify</text>
-    <text x="940" y="205" class="s" text-anchor="middle">re-checks claims;</text>
-    <text x="940" y="220" class="s" text-anchor="middle">no author reasoning</text>
+    <text x="940" y="205" class="s" text-anchor="middle">checks completeness:</text>
+    <text x="940" y="220" class="s" text-anchor="middle">all present &amp; checkable</text>
 
     <rect x="1040" y="166" width="160" height="66" rx="8" fill="#E4DEFA" stroke="#6B5BD2" stroke-width="1.5"/>
     <text x="1120" y="188" class="t b" text-anchor="middle">Main agent</text>
@@ -161,13 +161,13 @@
     <text x="760" y="402" class="s" text-anchor="middle">market computed by script</text>
 
     <rect x="860" y="352" width="160" height="64" rx="6" fill="#DCEBF8" stroke="#2F6FB0" stroke-width="1.2"/>
-    <text x="940" y="372" class="s" text-anchor="middle">quotes re-checked</text>
-    <text x="940" y="387" class="s" text-anchor="middle">market recomputed</text>
-    <text x="940" y="402" class="s" text-anchor="middle">not reproduced ⇒ flagged</text>
+    <text x="940" y="372" class="s" text-anchor="middle">quotes, market, fields,</text>
+    <text x="940" y="387" class="s" text-anchor="middle">gaps, dates checked</text>
+    <text x="940" y="402" class="s" text-anchor="middle">any gap ⇒ incomplete</text>
 
     <rect x="1040" y="352" width="160" height="64" rx="6" fill="#DCEBF8" stroke="#2F6FB0" stroke-width="1.2"/>
     <text x="1120" y="372" class="s" text-anchor="middle">1–5 items · ranks 1..N</text>
-    <text x="1120" y="387" class="s" text-anchor="middle">flagged candidate needs</text>
+    <text x="1120" y="387" class="s" text-anchor="middle">incomplete dossier needs</text>
     <text x="1120" y="402" class="s" text-anchor="middle">a written reason</text>
   </g>
 

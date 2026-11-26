@@ -33,6 +33,14 @@ flowchart LR
 
 ---
 
+## F3. Result verification step (optional)
+
+Status: **proposed** (2026-11-26)
+
+A separate step, after the completeness check (D15), that re-checks the key claims of the selected candidates against their sources. It would run only on the release shortlist, to keep cost down. This is what the original verify step tried to do for every claim of every candidate (run 1, V2–V3).
+
+---
+
 ## F2. Run profiles: agent count, model tier and effort from one config
 
 Status: **implemented in the POC** (2026-11-26).
@@ -45,7 +53,7 @@ Status: **implemented in the POC** (2026-11-26).
 - the team, who match model strength to each task: e.g. a small model for mechanical claim checks, a stronger one for estimation.
 
 **Idea:** one harness-independent config file, `radar.toml`, read by the MCP server:
-- **Profiles** set, per step: the maximum number of agents, the work per agent, the model **tier** (`small` / `medium` / `large`), the **effort** (`low` / `medium` / `high`) and a tool-call budget.
+- **Profiles** set, per step: the maximum number of agents, the work per agent, the model **tier** (`small` / `medium` / `large`) and the **effort** (`low` / `medium` / `high`). Tool calls were limited at first; since run 1 they are only counted (D17).
 - **Harness mappings** translate a tier into a concrete model for each harness. Profiles never name a vendor's model.
 
 ```toml
@@ -66,21 +74,18 @@ max_agents = 6                   # server never creates more tasks than this
 max_records_per_agent = 5
 tier = "medium"
 effort = "medium"
-max_tool_calls = 40              # server rejects calls beyond this, per task
 
 [profiles.standard.estimate]
 max_agents = 4
 candidates_per_agent = 2
 tier = "large"
 effort = "high"
-max_tool_calls = 60
 
 [profiles.standard.verify]
 max_agents = 4
 candidates_per_agent = 3
 tier = "small"
 effort = "low"
-max_tool_calls = 30
 ```
 
 ```mermaid
@@ -90,7 +95,7 @@ flowchart LR
     MA -- "start_run(profile)" --> SRV
     SRV -- "create_tasks → task_ids +<br/>spawn spec: agent, model, effort" --> MA
     MA -- "spawns with that model/effort" --> SUB["Subagents"]
-    SUB -- "every tool call counted<br/>against the task budget" --> SRV
+    SUB -- "research calls counted<br/>for the run report" --> SRV
     CFG -. "generator script" .-> AD["Harness adapters<br/>.claude/agents, .opencode/agent …<br/>(default model baked in)"]
 ```
 
@@ -100,7 +105,7 @@ flowchart LR
 |---|---|---|
 | Number of agents per step | Server creates at most `max_agents` tasks. Without a `task_id` an agent can't write anything. | Hard |
 | Work per agent | Server sets records or candidates per task | Hard |
-| Tool calls per agent | Server counts calls per `task_id` and refuses beyond the budget | Hard |
+| Tool calls per agent | Server counts research calls per `task_id`; instructions ask for economy | Not limited (D17) |
 | Model and effort | The harness spawns the agent. The server returns a spawn spec; adapters generated from the config set the default model. | Depends on the harness |
 | Tokens and cost | Only the harness sees them | Measure only (W7) |
 

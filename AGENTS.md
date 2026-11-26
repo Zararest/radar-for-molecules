@@ -9,7 +9,7 @@ subagents (`.claude/agents/radar-*.md`) do the research through the `radar` MCP 
 
 ## Layout
 - `src/radar_mcp/`: MCP server (Python). Step gates, schemas, source cache, run log, run profiles.
-- `radar.toml`: run profiles (agents per step, model tier, effort, tool budgets) and tier → model per harness.
+- `radar.toml`: run profiles (agents per step, work per agent, model tier, effort) and tier → model per harness.
 - `adapters/agents/`: harness-neutral subagent definitions. `.claude/agents/` is generated from them by
   `scripts/gen_adapters.py`. Don't edit the generated files.
 - `domain/pharma/`: domain instructions for each step (Russian). Specialist knowledge goes here.

@@ -12,7 +12,7 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 
 from .config import load_config
-from .engine import UNCHARGED_TOOLS, GateError, Radar
+from .engine import NOT_COUNTED_TOOLS, GateError, Radar
 from .schemas import ClusterIn, EstimateIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -30,14 +30,14 @@ def _short(obj, limit: int = 3000) -> str:
 
 
 def logged(fn):
-    """Charge the task's tool budget, then log the call (arguments, outcome, duration) to log.jsonl."""
+    """Count research calls per task, then log the call (arguments, outcome, duration) to log.jsonl."""
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         started = time.monotonic()
         try:
-            if kwargs.get("task_id") and fn.__name__ not in UNCHARGED_TOOLS:
-                radar.charge(kwargs["task_id"])
+            if kwargs.get("task_id") and fn.__name__ not in NOT_COUNTED_TOOLS:
+                radar.count_call(kwargs["task_id"])
             result = fn(*args, **kwargs)
             ok = not (isinstance(result, dict) and result.get("accepted") is False)
         except GateError as e:
@@ -70,7 +70,7 @@ def start_run(spec: RunSpec) -> dict:
 @tool
 def list_profiles() -> dict:
     """[main worker] Run profiles from radar.toml: per step, max agents, work per agent, model tier, effort
-    and tool budget. Show the descriptions to the user when choosing a profile."""
+    Show the descriptions to the user when choosing a profile."""
     return radar.list_profiles()
 
 
@@ -114,6 +114,13 @@ def get_task(task_id: str) -> dict:
     """[subagent] Get your task: instructions (brief), input data, exact output schema and allowed tools.
     Call this first."""
     return radar.get_task(task_id)
+
+
+@tool
+def get_item(task_id: str, unique_id: str) -> dict:
+    """[estimate, verify] Full data for one candidate of your task: found records with their handoff notes,
+    and for verify also the estimate and the automatic completeness checks."""
+    return radar.get_item(task_id, unique_id)
 
 
 @tool
@@ -184,8 +191,8 @@ def submit_estimate(task_id: str, estimate: EstimateIn) -> dict:
 
 @tool
 def submit_verdict(task_id: str, verdict: VerdictIn) -> dict:
-    """[verify] Submit the verdict for one estimated target. Any not_reproduced/contradicted check
-    requires status 'flagged'."""
+    """[verify] Submit the completeness verdict for one candidate: is all information present and checkable?
+    Any checklist item missing/unclear, or a failed automatic check, requires status 'incomplete'."""
     return radar.submit_verdict(task_id, verdict)
 
 

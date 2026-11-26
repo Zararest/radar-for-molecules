@@ -1,4 +1,4 @@
-"""Summarize a run for review: steps, tasks and budgets, rejections, gate failures, estimates.
+"""Summarize a run for review: steps, tasks and their research calls, rejections, gate failures, estimates.
 
 Usage: .venv/bin/python scripts/run_report.py [run_id]   (default: the active run)
 Prints Markdown and writes it to runs/<run_id>/run_report.md.
@@ -45,16 +45,15 @@ def main() -> int:
     for c in calls:
         if c.get("task_id"):
             by_task[c["task_id"]].append(c)
-    out += ["", "## Tasks", "", "| Task | Status | Calls / budget | Rejected | Minutes | Summary |", "|---|---|---|---|---|---|"]
+    out += ["", "## Tasks", "", "| Task | Status | Research calls | Rejected | Minutes | Summary |", "|---|---|---|---|---|---|"]
     for t in db.execute("SELECT * FROM tasks WHERE run_id=? ORDER BY step, task_id", (run_id,)):
-        budget = json.loads(t["payload"]).get("limits", {}).get("max_tool_calls", "?")
         tc = by_task.get(t["task_id"], [])
         rejected = sum(1 for c in tc if not c["ok"])
         minutes = ""
         if tc:
             a, b = (datetime.fromisoformat(tc[0]["ts"]), datetime.fromisoformat(tc[-1]["ts"]))
             minutes = f"{(b - a).total_seconds() / 60:.1f}"
-        out.append(f"| {t['task_id']} | {t['status']} | {t['tool_calls']} / {budget} | {rejected} | {minutes} | {cut(t['summary'])} |")
+        out.append(f"| {t['task_id']} | {t['status']} | {t['tool_calls']} | {rejected} | {minutes} | {cut(t['summary'])} |")
 
     tools = Counter(c["tool"] for c in calls)
     out += ["", "## Tool usage", "", ", ".join(f"{k}: {v}" for k, v in tools.most_common())]
@@ -100,7 +99,7 @@ def main() -> int:
             v = verdicts.get(e["unique_id"], {})
             out.append(f"| {e['unique_id']} | {e['recommendation']} | {e['market']['scenarios']['base']['revenue_rub']:,.0f} | "
                        f"{len(e['market']['assumption_inputs'])}/6 | {len(e['data_gaps'])} | "
-                       f"{v.get('status', '—')} {cut('; '.join(v.get('issues', [])), 80)} |")
+                       f"{v.get('status', '—')} {cut('; '.join(v.get('missing', [])), 80)} |")
 
     text = "\n".join(out) + "\n"
     (RUNS / run_id / "run_report.md").write_text(text, encoding="utf-8")
