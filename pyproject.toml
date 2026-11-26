@@ -3,6 +3,9 @@ name = "radar-mcp"
 version = "0.1.0"
 description = "POC: MCP server that enforces the radar research workflow (step gates, schemas, source cache, run log)"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "AUTHORS"]
+authors = [{ name = "Ivan Shumakov" }]
 dependencies = [
     "mcp>=2.3,<3",
     "httpx>=0.27",
