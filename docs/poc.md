@@ -52,13 +52,13 @@ More diagrams are in `workflow-schema.md`: step order and gates, one agent task 
 
 Default profile **`test`** (for the first trial run):
 
-| Step | Agents (max) | Work per agent | Model | Effort | Tool calls per agent |
-|---|---|---|---|---|---|
-| search | 3 (one per country) | 2 records | Sonnet | medium | 30 |
-| dedup | 1 | all records | Haiku | low | 10 |
-| estimate | 3 | 2 candidates | Sonnet | medium | 40 |
-| verify (completeness) | 2 | 3 candidates | Haiku | low | 30 (research only) |
-| final | main agent | 1–5 picks | session model | — | — |
+| Step | Agents (max) | Work per agent | Model | Effort |
+|---|---|---|---|---|
+| search | 3 (one per country) | 2 records | Sonnet | medium |
+| dedup | 1 | all records | Haiku | low |
+| estimate | 6 | 1 candidate | Sonnet | medium |
+| verify (completeness) | 2 | 3 candidates | Haiku | low |
+| final | main agent | 1–5 picks | session model | — |
 
 At most 6 records, so at most 6 candidates. Other profiles: `economy`, `standard`, `deep`.
 
@@ -104,7 +104,7 @@ See `poc-run-1.md`: findings, context usage per agent, and the fixes (per-item i
 
 ## Run 2 results
 
-See `poc-run-2.md`: the first full run through release; the run 1 fixes work. New weak spots: the quote check doesn't check the number, estimator context reaches 214 K, and large `submit_estimate` payloads fail JSON parsing.
+See `poc-run-2.md`: the first full run through release; the run 1 fixes work. New weak spots (Q1–Q4 fixed since): the quote check didn't check the number, estimator context reached 214 K, and large `submit_estimate` payloads failed JSON parsing.
 
 ## What to watch during the test run
 

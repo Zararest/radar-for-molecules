@@ -28,11 +28,11 @@ OUTPUT_SCHEMAS = {
 # Research calls are counted per task for the run report. Nothing is limited (D17): run 1 showed that
 # hard call limits blocked agents from handing in their work.
 NOT_COUNTED_TOOLS = {"get_task", "get_item", "complete_task", "add_target_record", "submit_clusters",
-                     "calc_market", "submit_estimate", "submit_verdict"}
+                     "submit_market", "submit_estimate", "submit_verdict"}
 STEP_TOOLS = {
     "search": ["ctgov_search", "fetch_source", "read_source", "find_in_source", "add_target_record", "complete_task"],
     "dedup": ["get_records", "submit_clusters", "complete_task"],
-    "estimate": ["get_item", "read_source", "find_in_source", "fetch_source", "calc_market",
+    "estimate": ["get_item", "read_source", "find_in_source", "fetch_source", "submit_market",
                  "submit_estimate", "complete_task"],
     "verify": ["get_item", "read_source", "find_in_source", "submit_verdict", "complete_task"],
 }
@@ -513,19 +513,43 @@ class Radar:
         return {"accepted": True, "unique_targets": len(ids), "merged_clusters": merged}
 
     # ------------------------------------------------------------------ step: estimate
-    def calc_market(self, inputs: MarketInputs) -> dict:
-        return market.compute(inputs)
+    def _market_errors(self, run_id: str, inputs: MarketInputs) -> list[str]:
+        errors = []
+        for name, inp in inputs:
+            err = self._quote_error(run_id, inp.source_id, inp.quote, name)
+            if err:
+                errors.append(err)
+            elif not inp.is_assumption and not sources.value_in_quote(
+                    [v for v in (inp.low, inp.base, inp.high) if v is not None], inp.quote):
+                errors.append(f"{name}: none of low/base/high ({inp.low}/{inp.base}/{inp.high}) is stated in the "
+                              "quote. Quote the text with the number, or, if the value is derived or adjusted, "
+                              "set is_assumption: true and explain the derivation in note.")
+        return errors
+
+    def submit_market(self, task_id: str, unique_id: str, inputs: MarketInputs) -> dict:
+        """Save one candidate's market inputs and return the computed scenarios. submit_estimate uses them."""
+        run_id = self._run()
+        task = self._task_for_step(run_id, task_id, "estimate")
+        if unique_id not in task["payload"]["unique_ids"]:
+            return {"accepted": False, "errors": [f"{unique_id} is not assigned to {task_id}."]}
+        errors = self._market_errors(run_id, inputs)
+        if errors:
+            return {"accepted": False, "errors": errors}
+        self.store.delete_records(run_id, "market", unique_id)
+        self.store.add_record(run_id, "market", "M", task_id, unique_id,
+                              {"unique_id": unique_id, "market_inputs": inputs.model_dump()})
+        return {"accepted": True, "market": market.compute(inputs)}
 
     def submit_estimate(self, task_id: str, estimate: EstimateIn) -> dict:
         run_id = self._run()
         task = self._task_for_step(run_id, task_id, "estimate")
         if estimate.unique_id not in task["payload"]["unique_ids"]:
             return {"accepted": False, "errors": [f"{estimate.unique_id} is not assigned to {task_id}."]}
+        saved = self._by_unique(run_id, "market").get(estimate.unique_id)
+        if not saved:
+            return {"accepted": False, "errors": [f"No market inputs for {estimate.unique_id}: "
+                                                  "call submit_market first."]}
         errors = self._evidence_errors(run_id, estimate.evidence) + self._handoff_errors(run_id, estimate.handoff)
-        for name, inp in estimate.market_inputs:
-            err = self._quote_error(run_id, inp.source_id, inp.quote, f"market_inputs.{name}")
-            if err:
-                errors.append(err)
         for i, c in enumerate(estimate.competitors):
             err = self._quote_error(run_id, c.source_id, None, f"competitors[{i}]")
             if err:
@@ -536,8 +560,9 @@ class Radar:
                 errors.append(err)
         if errors:
             return {"accepted": False, "errors": errors}
-        data = estimate.model_dump()
-        data["market"] = market.compute(estimate.market_inputs)
+        inputs = MarketInputs.model_validate(saved["market_inputs"])
+        data = {**estimate.model_dump(), "market_inputs": inputs.model_dump()}
+        data["market"] = market.compute(inputs)
         self.store.delete_records(run_id, "estimate", estimate.unique_id)
         rid = self.store.add_record(run_id, "estimate", "E", task_id, estimate.unique_id, data)
         return {"accepted": True, "record_id": rid, "market": data["market"]}

@@ -23,8 +23,42 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _join_split_numbers(text: str) -> str:
+    # HTML-to-text conversion can put a line break inside a number ("1\n8,1%"); run 2 showed this.
+    return re.sub(r"(\d)[ \t]*\n\s*(?=\d)", r"\1", text)
+
+
 def quote_in_text(quote: str, text: str) -> bool:
-    return normalize(quote) in normalize(text)
+    if normalize(quote) in normalize(text):
+        return True
+    return normalize(_join_split_numbers(quote)) in normalize(_join_split_numbers(text))
+
+
+_NUMBER = re.compile(r"\d+(?:[   ]\d{3})*(?:[.,]\d+)?")
+_SCALE = {"тыс": 1e3, "thousand": 1e3, "млн": 1e6, "million": 1e6, "млрд": 1e9, "billion": 1e9}
+
+
+def numbers_in(text: str) -> list[float]:
+    """Every number a text may state, with readings for '59,405' (thousands or decimal), '%' and 'млн'."""
+    text = _join_split_numbers(unicodedata.normalize("NFKC", text))
+    out = []
+    for m in _NUMBER.finditer(text):
+        raw = re.sub(r"[   ]", "", m.group())
+        readings = {float(raw.replace(",", "."))}
+        if re.fullmatch(r"\d{1,3}(,\d{3})+", raw):
+            readings.add(float(raw.replace(",", "")))
+        tail = text[m.end():m.end() + 10].lower().lstrip()
+        for word, k in _SCALE.items():
+            if tail.startswith(word):
+                readings |= {r * k for r in readings}
+        out += [x for r in readings for x in (r, r / 100)]  # "18,1%" or "18,1 per 100" -> 0.181
+    return out
+
+
+def value_in_quote(values: list[float], quote: str) -> bool:
+    """True if any of the values is stated in the quote (0.5 % tolerance for rounding)."""
+    found = numbers_in(quote)
+    return any(abs(n - v) <= 0.005 * abs(v) + 1e-9 for v in values for n in found)
 
 
 def fetch_url(url: str) -> tuple[str, str, str]:

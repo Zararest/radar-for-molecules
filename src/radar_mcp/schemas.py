@@ -109,10 +109,12 @@ class MarketInput(BaseModel):
     base: float = Field(ge=0)
     low: float | None = Field(default=None, ge=0)
     high: float | None = Field(default=None, ge=0)
-    is_assumption: bool
-    source_id: str | None = None
-    quote: str | None = None
-    note: str = ""
+    is_assumption: bool = Field(description="true, если значение не взято из источника напрямую (оценено или пересчитано)")
+    source_id: str | None = Field(default=None, description="Обязателен, если is_assumption = false")
+    quote: str | None = Field(default=None, description="Обязательна, если is_assumption = false: дословная "
+                              "цитата, в которой стоит само число (low, base или high; доля - в процентах)")
+    note: str = Field(default="", description="Обязательно, если is_assumption = true: откуда значение "
+                      "и как получено")
 
     @model_validator(mode="after")
     def _check(self) -> "MarketInput":
@@ -166,7 +168,7 @@ class Cohort(BaseModel):
 
 
 class EstimateIn(BaseModel):
-    """Estimator output for one unique target -> estimated_targets."""
+    """Estimator output for one unique target -> estimated_targets. Market inputs go separately (submit_market)."""
 
     unique_id: str
     cohort: Cohort
@@ -175,7 +177,6 @@ class EstimateIn(BaseModel):
     comparability: str = Field(description="Сопоставимы ли группы, конечные точки и сроки наблюдения")
     competitors: list[Competitor] = Field(default_factory=list)
     russia_alternatives: list[RussianAlternative] = Field(default_factory=list)
-    market_inputs: MarketInputs
     launch_year: int | None = Field(default=None, ge=2025, le=2045)
     patents_rights: str = Field(description="Кому принадлежат права, патенты, территория")
     recommendation: Literal["develop", "license", "manufacture", "watch", "deprioritize"]

@@ -21,7 +21,7 @@ large = "opus"
 # ---------------------------------------------------------------- profiles
 
 [profiles.test]
-description = "Тестовый запуск: несколько агентов Sonnet (поиск, оценка) и Haiku (повторы, проверка), по 2 записи на срез"
+description = "Тестовый запуск: несколько агентов Sonnet (поиск, оценка) и Haiku (повторы, проверка), по 2 записи на срез, 1 кандидат на оценщика"
 
 [profiles.test.search]
 max_agents = 3
@@ -35,8 +35,8 @@ tier = "small"
 effort = "low"
 
 [profiles.test.estimate]
-max_agents = 3
-candidates_per_agent = 2
+max_agents = 6
+candidates_per_agent = 1
 tier = "medium"
 effort = "medium"
 

@@ -8,7 +8,7 @@ import pytest
 from radar_mcp.config import load_config
 from radar_mcp.engine import GateError, Radar
 from radar_mcp.schemas import (
-    ClusterIn, EstimateIn, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn,
+    ClusterIn, EstimateIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn,
 )
 
 SOURCE_TEXT = (
@@ -48,13 +48,15 @@ def _record(source_id, **over):
     return TargetRecordIn.model_validate(data)
 
 
+MARKET = {"eligible_patients": _inp(1000), "access_share": _inp(0.6), "prescription_share": _inp(0.2),
+          "treatment_months": _inp(6), "packs_per_month": _inp(1), "price_rub": _inp(40000)}
+
+
 def _estimate(uid, source_id):
     return EstimateIn.model_validate(dict(
         unique_id=uid,
         cohort={"disease_state": "mCRPC", "prior_therapy": "after ARPI", "criteria": "no biomarker selection"},
         regimen="oral daily", clinical_evidence="phase 2 ongoing", comparability="no comparator yet",
-        market_inputs={"eligible_patients": _inp(1000), "access_share": _inp(0.6), "prescription_share": _inp(0.2),
-                       "treatment_months": _inp(6), "packs_per_month": _inp(1), "price_rub": _inp(40000)},
         patents_rights="unknown", recommendation="watch", main_reason="early data only",
         main_risk="phase 2 may fail", revisit_condition="phase 2 readout",
         evidence=[{"claim": "Phase 2", "source_id": source_id, "quote": "Phases: PHASE2"}],
@@ -113,6 +115,8 @@ def test_full_run_and_gates(radar):
     assert item["sources_from_search"][0]["source_id"] == sid
     with pytest.raises(GateError):
         radar.get_item(t_es, "U-999")
+    assert radar.submit_estimate(t_es, _estimate("U-001", sid))["accepted"] is False  # market inputs first
+    assert radar.submit_market(t_es, "U-001", MarketInputs.model_validate(MARKET))["accepted"]
     res = radar.submit_estimate(t_es, _estimate("U-001", sid))
     assert res["market"]["scenarios"]["base"]["revenue_rub"] == 28_800_000
     assert radar.submit_estimate(t_es, _estimate("U-999", sid))["accepted"] is False
@@ -211,7 +215,7 @@ def test_estimate_tasks_respect_max_agents(radar):
 
 def test_only_research_calls_are_counted():
     from radar_mcp.engine import NOT_COUNTED_TOOLS
-    assert {"add_target_record", "submit_clusters", "submit_estimate", "submit_verdict",
+    assert {"add_target_record", "submit_clusters", "submit_market", "submit_estimate", "submit_verdict",
             "get_task", "get_item", "complete_task"} <= NOT_COUNTED_TOOLS
 
 
@@ -231,6 +235,7 @@ def test_complete_verdict_refused_when_automatic_check_fails(radar):
     radar.complete_step("dedup", "Single record, single candidate.")
     (t,) = radar.create_tasks("estimate")["task_ids"]
     est = _estimate("U-001", sid).model_copy(update={"data_gaps": []})  # assumptions but no gaps listed
+    radar.submit_market(t, "U-001", MarketInputs.model_validate(MARKET))
     radar.submit_estimate(t, est)
     radar.complete_task(t, "estimated U-001")
     radar.complete_step("estimate", "Estimated the single candidate.")
@@ -240,3 +245,40 @@ def test_complete_verdict_refused_when_automatic_check_fails(radar):
     res = radar.submit_verdict(t, VerdictIn(unique_id="U-001", status="complete",
                                             checklist=[{"item": "all", "result": "present"}]))
     assert res["accepted"] is False
+
+
+def test_market_value_must_be_stated_in_its_quote(radar):
+    radar.start_run(RunSpec(target="prostate cancer", period_from="2026-09-01", period_to="2026-11-25",
+                            countries=["US"]))
+    run_id = radar.store.active_run()
+    radar.store.add_record(run_id, "cluster", "C", None, "U-001",
+                           {"unique_id": "U-001", "member_record_ids": [], "canonical_name": "x",
+                            "aliases": [], "rationale": "test"})
+    radar.store.db.execute("UPDATE runs SET current_step='estimate' WHERE run_id=?", (run_id,))
+    (t,) = radar.create_tasks("estimate")["task_ids"]
+    # Run 2: the page text had a line break inside "18,1%"
+    sid = radar.store.add_source(run_id, "https://example.org/stats", "stats", "web",
+                                 "Всего выявлено 59 405 случаев, 1\n8,1% пациентов получили диагноз на IV стадии.")
+
+    def market(**over):
+        return MarketInputs.model_validate({**MARKET, **over})
+
+    def sourced(value, quote):
+        return {"base": value, "is_assumption": False, "source_id": sid, "quote": quote}
+
+    res = radar.submit_market(t, "U-001", market(access_share=sourced(0.181, "8,1% пациентов")))
+    assert res["accepted"] is False and "none of low/base/high" in res["errors"][0]
+    assert radar.submit_market(t, "U-001", market(access_share=sourced(0.181, "18,1% пациентов")))["accepted"]
+    assert radar.submit_market(t, "U-001", market(eligible_patients=sourced(59405, "выявлено 59 405 случаев")))[
+        "accepted"]
+    derived = sourced(10752, "выявлено 59 405 случаев")  # 59 405 x 18.1 %: derived, so an assumption
+    assert radar.submit_market(t, "U-001", market(eligible_patients=derived))["accepted"] is False
+
+
+def test_numbers_in_quote():
+    from radar_mcp.sources import value_in_quote
+    assert value_in_quote([40000], "цена 40 000 ₽ за упаковку")
+    assert value_in_quote([1_200_000], "около 1,2 млн пациентов")
+    assert value_in_quote([59405], "59,405 new cases")
+    assert value_in_quote([0.2], "20%")
+    assert not value_in_quote([0.181], "8,1%")

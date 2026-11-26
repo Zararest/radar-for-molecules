@@ -31,15 +31,15 @@ flowchart LR
 
 ## New findings
 
-| # | Finding | Evidence | Proposed fix |
+| # | Finding | Evidence | Status |
 |---|---|---|---|
-| Q1 | **The quote check accepts a quote that doesn't contain the claimed number.** U-002 claims 18.1 % of cases at stage IV; the quote is "8,1%", because the page text has a line break inside the number ("1\n8,1%"). The script check passed; the Haiku verifier caught it and marked the dossier `incomplete`. | V-0002 | Check that each market value appears in its quote, and join line breaks inside numbers when normalizing source text. |
-| Q2 | **Estimator context grew to 152–214 K** (run 1: 113–140 K). No compaction, but this is the step most likely to break the "no compaction" rule. | session report | Fewer candidates per estimator for `test`, or a separate step/agent for Russian market data. |
-| Q3 | `submit_estimate` payloads of 9–10 KB failed JSON parsing 4 times (each succeeded on retry). The harness rejected them before they reached the server. | session report, errors | Split the estimate into smaller submissions (e.g. cohort + evidence, then market + rights), or shorten free-text fields. |
-| Q4 | Every estimator's first `calc_market` call failed: assumptions without `note`. The rule is in `estimate.md`, but agents follow the schema. | 3 × validation errors | Put "required when `is_assumption`" in the `note` field description. |
-| Q5 | The final step ranked an **incomplete** dossier (U-002) first, with an `accept_incomplete_reason`. This is allowed by the rules, but a business reader may miss that its revenue figure is unverified. | `release.md` | Decide with the specialists: should incomplete dossiers rank below complete ones? |
-| Q6 | Search agents still prefer `WebSearch` (8–11) over `ctgov_search` (1–4), and all three report their search as incomplete because of the 2-record limit. | session report | Same as R5. The limit is intentional for `test`. |
-| Q7 | `fetch_source` failed 21 times: PDFs (7), timeouts (8), 403/404, JS pages. | run report | R2 (PDF support) is still open; consider one retry on timeout. |
+| Q1 | **The quote check accepts a quote that doesn't contain the claimed number.** U-002 claims 18.1 % of cases at stage IV; the quote is "8,1%", because the page text has a line break inside the number ("1\n8,1%"). The script check passed; the Haiku verifier caught it and marked the dossier `incomplete`. | V-0002 | **Fixed.** `submit_market` rejects a sourced input unless low, base or high is stated in its quote (percent, thousands separators and «млн» are read). A derived value must be an assumption with the derivation in `note`. Quote matching also joins a line break inside a number. The number check is coarse: any matching number in the quote passes. |
+| Q2 | **Estimator context grew to 152–214 K** (run 1: 113–140 K). No compaction, but this is the step most likely to break the "no compaction" rule. | session report | **Changed:** profile `test` now gives each estimator 1 candidate (up to 6 estimators). Run 2's estimator with one candidate peaked at 152 K. A separate step for Russian market data is still an option. |
+| Q3 | `submit_estimate` payloads of 9–10 KB failed JSON parsing 4 times (each succeeded on retry). The harness rejected them before they reached the server. | session report, errors | **Fixed:** market inputs (about 18 % of an estimate) go separately through `submit_market`, which replaces `calc_market`; `submit_estimate` uses the saved inputs. Estimators are also asked to keep fields short. The parse error itself couldn't be located: the transcript keeps only the first 2 KB of a failed call. |
+| Q4 | Every estimator's first `calc_market` call failed: assumptions without `note`. The rule is in `estimate.md`, but agents follow the schema. | 3 × validation errors | **Fixed:** the `note`, `source_id` and `quote` field descriptions now say when each is required. |
+| Q5 | The final step ranked an **incomplete** dossier (U-002) first, with an `accept_incomplete_reason`. This is allowed by the rules, but a business reader may miss that its revenue figure is unverified. | `release.md` | Open: a question for the specialists. |
+| Q6 | Search agents still prefer `WebSearch` (8–11) over `ctgov_search` (1–4), and all three report their search as incomplete because of the 2-record limit. | session report | Open (R5). The limit is intentional for `test`. |
+| Q7 | `fetch_source` failed 21 times: PDFs (7), timeouts (8), 403/404, JS pages. | run report | Open (R2). |
 
 ## Context usage
 

@@ -12,7 +12,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-STEP_RECORDS = {"search": "target", "dedup": "cluster", "estimate": "estimate", "verify": "verdict", "final": "release"}
+STEP_RECORDS = {"search": ["target"], "dedup": ["cluster"], "estimate": ["market", "estimate"], "verify": ["verdict"],
+                "final": ["release"]}
 
 
 def main() -> int:
@@ -29,10 +30,12 @@ def main() -> int:
         print(f"Only the current step can be reset; {run_id} is at '{row[0]}'.")
         return 1
     tasks = db.execute("DELETE FROM tasks WHERE run_id=? AND step=?", (run_id, step)).rowcount
-    records = db.execute("DELETE FROM records WHERE run_id=? AND kind=?", (run_id, STEP_RECORDS[step])).rowcount
+    kinds = STEP_RECORDS[step]
+    records = db.execute(f"DELETE FROM records WHERE run_id=? AND kind IN ({','.join('?' * len(kinds))})",
+                         (run_id, *kinds)).rowcount
     db.execute("INSERT OR REPLACE INTO meta VALUES ('active_run', ?)", (run_id,))
     db.commit()
-    print(f"{run_id}: step '{step}' reset ({tasks} tasks, {records} {STEP_RECORDS[step]} records deleted). "
+    print(f"{run_id}: step '{step}' reset ({tasks} tasks, {records} {'/'.join(kinds)} records deleted). "
           f"It is the active run again.")
     return 0
 

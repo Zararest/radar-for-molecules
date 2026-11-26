@@ -177,15 +177,16 @@ def submit_clusters(task_id: str, clusters: list[ClusterIn]) -> dict:
 
 
 @tool
-def calc_market(task_id: str, inputs: MarketInputs) -> dict:
-    """[estimate] Preview the deterministic demand/revenue calculation (low/base/high)."""
-    return radar.calc_market(inputs)
+def submit_market(task_id: str, unique_id: str, inputs: MarketInputs) -> dict:
+    """[estimate] Save the market inputs of one candidate and return the demand/revenue calculation
+    (low/base/high). A sourced value must be stated in its quote. Resubmitting replaces the inputs."""
+    return radar.submit_market(task_id, unique_id, inputs)
 
 
 @tool
 def submit_estimate(task_id: str, estimate: EstimateIn) -> dict:
-    """[estimate] Submit the estimate for one unique target. The server computes the market numbers.
-    Resubmitting replaces the previous estimate for that target."""
+    """[estimate] Submit the estimate for one unique target (call submit_market for it first).
+    The server computes the market numbers from the saved inputs. Resubmitting replaces the estimate."""
     return radar.submit_estimate(task_id, estimate)
 
 

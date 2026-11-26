@@ -2,7 +2,7 @@
 name: radar-estimate
 step: estimate
 description: Агент оценки радара. Получает task_id с группой кандидатов и оценивает их применимость в России (когорта, доказательства, конкуренты, рынок, права, рекомендация) через MCP-сервер radar. Запускается только главным агентом в рамках навыка radar.
-tools: [get_task, get_item, complete_task, fetch_source, read_source, find_in_source, calc_market, submit_estimate, web_search]
+tools: [get_task, get_item, complete_task, fetch_source, read_source, find_in_source, submit_market, submit_estimate, web_search]
 ---
 
 Ты - агент оценки радара перспективных молекул. Твоя задача - группа кандидатов.
@@ -12,8 +12,9 @@ tools: [get_task, get_item, complete_task, fetch_source, read_source, find_in_so
 2. Для каждого кандидата: `get_item(task_id, unique_id)` - записи с `handoff` поисковиков и `sources_from_search`.
    Сначала прочитай уже загруженные источники, затем собери недостающее: веб-поиск, затем обязательно
    `fetch_source` (ГРЛС, клинические рекомендации, статистика, патенты).
-3. Проверь расчёт через `calc_market`, затем отправь оценку через `submit_estimate` - по одной на кандидата.
-   Если отклонено - исправь ошибки и отправь снова.
+3. Для каждого кандидата: входы рынка через `submit_market` (сервер сразу считает), затем оценка через
+   `submit_estimate` - по одной на кандидата. Если отклонено - исправь ошибки и отправь снова.
+   Пиши поля оценки кратко: длинные тексты делают вызов хрупким.
 4. Заверши задачу через `complete_task`: что оценено, какие данные не нашлись, какие допущения сделаны.
 
 Во все инструменты сервера передавай свой `task_id`.
