@@ -1,0 +1,194 @@
+"""Exact formats of everything agents submit. The server rejects anything that does not match."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+STEPS = ["intake", "search", "dedup", "estimate", "verify", "final"]
+COUNTRIES = Literal["US", "JP", "CN"]
+DATE_PATTERN = r"^\d{4}(-\d{2}(-\d{2})?)?$"  # YYYY, YYYY-MM or YYYY-MM-DD
+
+
+class RunSpec(BaseModel):
+    """Input of the run (step 0, intake)."""
+
+    target: str = Field(min_length=3, description="Что ищем: болезнь / терапевтическая область / тип продукта")
+    period_from: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    period_to: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    countries: list[COUNTRIES] = Field(min_length=1)
+    comments: str = ""
+    domain: str = "pharma"
+
+    @model_validator(mode="after")
+    def _period(self) -> "RunSpec":
+        if self.period_from > self.period_to:
+            raise ValueError("period_from must be <= period_to")
+        return self
+
+
+class SearchTaskIn(BaseModel):
+    """One search agent's slice of the search space."""
+
+    country: COUNTRIES
+    focus: str = Field(min_length=3, description="Что именно ищет агент в этом срезе")
+    period_from: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    period_to: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    sources_hint: list[str] = Field(default_factory=list, description="Реестры/регуляторы для этого среза")
+    max_records: int = Field(default=10, ge=1, le=50)
+
+
+class Evidence(BaseModel):
+    claim: str = Field(min_length=5, description="Утверждение")
+    source_id: str = Field(description="ID источника из кэша сервера (S-xxxx)")
+    quote: str = Field(min_length=10, description="Дословная цитата из источника, подтверждающая утверждение")
+
+
+class TargetRecordIn(BaseModel):
+    """A finding of a search agent -> all_targets."""
+
+    drug_name: str = Field(min_length=2)
+    drug_codes: list[str] = Field(default_factory=list, description="Коды разработки и другие названия")
+    sponsor: str | None = None
+    modality: Literal["small_molecule", "biologic", "cell_therapy", "gene_therapy", "other", "unknown"]
+    mechanism: str | None = None
+    indication: str = Field(min_length=3)
+    population: str = Field(min_length=3, description="Когорта: стадия, линия терапии, биомаркеры")
+    phase: Literal["I", "I/II", "II", "II/III", "III", "registration", "approved", "unknown"]
+    event_type: Literal[
+        "trial_registered", "recruitment_started", "first_human_data", "interim_results", "final_results",
+        "trial_stopped", "submission", "submission_accepted", "approval", "new_indication",
+        "rejection", "withdrawal", "other",
+    ]
+    event_date: str | None = Field(default=None, pattern=DATE_PATTERN)
+    publication_date: str | None = Field(default=None, pattern=DATE_PATTERN)
+    country: COUNTRIES
+    registry: str = Field(description="ClinicalTrials.gov, jRCT, JPRN, ChiCTR, CDE, FDA, PMDA, NMPA, publication, other")
+    registry_id: str | None = None
+    summary: str = Field(min_length=20, description="Что это за кандидат (развёрнутое объяснение)")
+    results: str | None = Field(default=None, description="Полученные результаты/эксперименты, если есть")
+    evidence: list[Evidence] = Field(min_length=1)
+    reasoning: str = Field(min_length=10, description="Почему находка относится к цели запуска")
+
+
+class ClusterIn(BaseModel):
+    member_record_ids: list[str] = Field(min_length=1)
+    canonical_name: str = Field(min_length=2)
+    aliases: list[str] = Field(default_factory=list)
+    rationale: str = Field(min_length=5, description="Почему эти записи - один кандидат (или почему запись одна)")
+
+
+class MarketInput(BaseModel):
+    base: float = Field(ge=0)
+    low: float | None = Field(default=None, ge=0)
+    high: float | None = Field(default=None, ge=0)
+    is_assumption: bool
+    source_id: str | None = None
+    quote: str | None = None
+    note: str = ""
+
+    @model_validator(mode="after")
+    def _check(self) -> "MarketInput":
+        lo = self.low if self.low is not None else self.base
+        hi = self.high if self.high is not None else self.base
+        if not lo <= self.base <= hi:
+            raise ValueError("expected low <= base <= high")
+        if not self.is_assumption and (not self.source_id or not self.quote):
+            raise ValueError("a non-assumption value needs source_id and quote")
+        if self.is_assumption and not self.note:
+            raise ValueError("an assumption needs a note explaining it")
+        return self
+
+
+class MarketInputs(BaseModel):
+    eligible_patients: MarketInput = Field(description="Численность подходящей когорты в РФ в год")
+    access_share: MarketInput = Field(description="Доля с доступом к терапии, 0..1")
+    prescription_share: MarketInput = Field(description="Доля назначений препарата, 0..1")
+    treatment_months: MarketInput = Field(description="Месяцев лечения на пациента в год")
+    packs_per_month: MarketInput = Field(description="Упаковок в месяц")
+    price_rub: MarketInput = Field(description="Чистая цена упаковки, руб")
+
+    @model_validator(mode="after")
+    def _shares(self) -> "MarketInputs":
+        for name in ("access_share", "prescription_share"):
+            v: MarketInput = getattr(self, name)
+            for x in (v.low, v.base, v.high):
+                if x is not None and x > 1:
+                    raise ValueError(f"{name} must be within 0..1")
+        return self
+
+
+class Competitor(BaseModel):
+    name: str
+    status: str = Field(description="Зарегистрирован / в разработке (фаза) / неизвестно")
+    note: str = ""
+    source_id: str | None = None
+
+
+class RussianAlternative(BaseModel):
+    name: str
+    grls_status: Literal["registered", "not_registered", "unknown"]
+    note: str = ""
+    source_id: str | None = None
+
+
+class Cohort(BaseModel):
+    disease_state: str = Field(description="Состояние болезни (стадия, метастазы, чувствительность и т.п.)")
+    prior_therapy: str = Field(description="Лечение в анамнезе, ответ, прогрессирование")
+    criteria: str = Field(description="Биомаркеры и критерии включения")
+
+
+class EstimateIn(BaseModel):
+    """Estimator output for one unique target -> estimated_targets."""
+
+    unique_id: str
+    cohort: Cohort
+    regimen: str = Field(description="Как применяют препарат и с чем сравнивают")
+    clinical_evidence: str = Field(description="Эффект и безопасность; дизайн, размер, конечные точки")
+    comparability: str = Field(description="Сопоставимы ли группы, конечные точки и сроки наблюдения")
+    competitors: list[Competitor] = Field(default_factory=list)
+    russia_alternatives: list[RussianAlternative] = Field(default_factory=list)
+    market_inputs: MarketInputs
+    launch_year: int | None = Field(default=None, ge=2025, le=2045)
+    patents_rights: str = Field(description="Кому принадлежат права, патенты, территория")
+    recommendation: Literal["develop", "license", "manufacture", "watch", "deprioritize"]
+    main_reason: str = Field(min_length=5)
+    main_risk: str = Field(min_length=5)
+    revisit_condition: str = Field(min_length=5)
+    data_gaps: list[str] = Field(default_factory=list)
+    evidence: list[Evidence] = Field(min_length=1)
+    reasoning: str = Field(min_length=10)
+
+
+class ClaimCheck(BaseModel):
+    target: str = Field(description="Что проверялось: поле или утверждение")
+    result: Literal["reproduced", "not_reproduced", "contradicted", "unverifiable"]
+    note: str = ""
+    source_id: str | None = None
+    quote: str | None = None
+
+
+class VerdictIn(BaseModel):
+    unique_id: str
+    status: Literal["confirmed", "flagged"]
+    checks: list[ClaimCheck] = Field(min_length=1)
+    issues: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _consistency(self) -> "VerdictIn":
+        bad = [c for c in self.checks if c.result in ("not_reproduced", "contradicted")]
+        if bad and self.status != "flagged":
+            raise ValueError("a check is not_reproduced/contradicted, so status must be 'flagged'")
+        if self.status == "flagged" and not self.issues:
+            raise ValueError("a flagged verdict needs at least one issue")
+        return self
+
+
+class ReleaseItem(BaseModel):
+    unique_id: str
+    rank: int = Field(ge=1)
+    selection_rationale: str = Field(min_length=10)
+    accept_flag_reason: str | None = Field(
+        default=None, description="Обязательно, если у кандидата есть флаг верификатора"
+    )

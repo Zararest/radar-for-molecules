@@ -1,0 +1,1 @@
+"""Radar MCP server (POC)."""

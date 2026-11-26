@@ -1,0 +1,186 @@
+"""MCP binding: exposes the engine as tools and logs every call to the run log."""
+
+from __future__ import annotations
+
+import functools
+import json
+import os
+import time
+import traceback
+from pathlib import Path
+
+from mcp.server.mcpserver import MCPServer
+
+from .engine import GateError, Radar
+from .schemas import ClusterIn, EstimateIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+RUNS_DIR = Path(os.environ.get("RADAR_RUNS_DIR", PROJECT_ROOT / "runs"))
+DOMAIN_DIR = Path(os.environ.get("RADAR_DOMAIN_DIR", PROJECT_ROOT / "domain"))
+
+mcp = MCPServer("radar")
+radar = Radar(RUNS_DIR, DOMAIN_DIR)
+
+
+def _short(obj, limit: int = 3000) -> str:
+    text = json.dumps(obj, ensure_ascii=False, default=lambda o: o.model_dump() if hasattr(o, "model_dump") else str(o))
+    return text if len(text) <= limit else text[:limit] + f"...(+{len(text) - limit} chars)"
+
+
+def logged(fn):
+    """Log every tool call (arguments, outcome, duration) to the active run's log.jsonl."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        started = time.monotonic()
+        try:
+            result = fn(*args, **kwargs)
+            ok = not (isinstance(result, dict) and result.get("accepted") is False)
+        except GateError as e:
+            result, ok = {"error": str(e)}, False
+        except Exception as e:  # surfaced to the agent and logged, never swallowed silently
+            result, ok = {"error": f"{type(e).__name__}: {e}"}, False
+            radar.store.log(radar.store.active_run(), {"event": "tool_exception", "tool": fn.__name__,
+                                                        "trace": traceback.format_exc()[-2000:]})
+        radar.store.log(radar.store.active_run(), {
+            "event": "tool_call", "tool": fn.__name__, "task_id": kwargs.get("task_id"), "ok": ok,
+            "seconds": round(time.monotonic() - started, 2), "args": _short(kwargs), "result": _short(result),
+        })
+        return result
+
+    return wrapper
+
+
+def tool(fn):
+    return mcp.tool()(logged(fn))
+
+
+# ----------------------------------------------------------------- main worker
+@tool
+def start_run(spec: RunSpec) -> dict:
+    """[main worker] Start a new run from the validated input (target, period, countries, comments).
+    Completes the intake step and opens the search step."""
+    return radar.start_run(spec)
+
+
+@tool
+def run_status() -> dict:
+    """[main worker] Current step, step decisions, task statuses and counts. Contains no record contents."""
+    return radar.status()
+
+
+@tool
+def create_tasks(step: str, tasks: list[SearchTaskIn] | None = None, group_size: int = 3) -> dict:
+    """[main worker] Create agent tasks for the current step.
+    search: pass `tasks` (one search slice per agent; together they must cover every country in the run).
+    dedup: one task is created automatically.
+    estimate / verify: tasks are created automatically, `group_size` unique targets per task."""
+    return radar.create_tasks(step, tasks, group_size)
+
+
+@tool
+def complete_step(step: str, decision: str) -> dict:
+    """[main worker] Close the current step. Runs the gate checks; on success freezes the step artifact
+    and opens the next step. `decision` = what was done at this step and why (logged)."""
+    return radar.complete_step(step, decision)
+
+
+@tool
+def get_final_candidates() -> dict:
+    """[main worker, final step] Compact table of estimated and verified candidates for selection."""
+    return radar.get_final_candidates()
+
+
+@tool
+def submit_release(items: list[ReleaseItem]) -> dict:
+    """[main worker, final step] Submit the selected candidates (1-5, ranked) with a rationale for each."""
+    return radar.submit_release(items)
+
+
+# ----------------------------------------------------------------- subagents
+@tool
+def get_task(task_id: str) -> dict:
+    """[subagent] Get your task: instructions (brief), input data, exact output schema and allowed tools.
+    Call this first."""
+    return radar.get_task(task_id)
+
+
+@tool
+def complete_task(task_id: str, summary: str) -> dict:
+    """[subagent] Mark your task as finished. `summary` = what you did, what you could not do, and why."""
+    return radar.complete_task(task_id, summary)
+
+
+@tool
+def ctgov_search(task_id: str, condition: str, intervention: str = "",
+                 phases: list[str] | None = None, max_results: int = 20) -> dict:
+    """[search] Search ClinicalTrials.gov within your slice (country and period are taken from the task).
+    phases: values like EARLY_PHASE1, PHASE1, PHASE2, PHASE3. Every returned study is cached as a source."""
+    return radar.ctgov_search(task_id, condition, intervention, phases, max_results)
+
+
+@tool
+def fetch_source(url: str) -> dict:
+    """Download a web page into the server's source cache and get its source_id.
+    Only cached sources can be cited."""
+    return radar.fetch_source(url)
+
+
+@tool
+def read_source(source_id: str, start: int = 0, length: int = 6000) -> dict:
+    """Read part of a cached source's text."""
+    return radar.read_source(source_id, start, length)
+
+
+@tool
+def find_in_source(source_id: str, keyword: str, context_chars: int = 300) -> dict:
+    """Find a keyword in a cached source and return snippets around it (use them for exact quotes)."""
+    return radar.find_in_source(source_id, keyword, context_chars)
+
+
+@tool
+def add_target_record(task_id: str, record: TargetRecordIn) -> dict:
+    """[search] Add one finding to all_targets. It is validated against the schema; every quote must
+    appear in its cached source. On rejection, fix the listed errors and resubmit."""
+    return radar.add_target_record(task_id, record)
+
+
+@tool
+def get_records(record_ids: list[str]) -> dict:
+    """Get full target records by ID (available after the search step)."""
+    return radar.get_records(record_ids)
+
+
+@tool
+def submit_clusters(task_id: str, clusters: list[ClusterIn]) -> dict:
+    """[dedup] Submit the grouping of ALL target records: every record in exactly one cluster.
+    A cluster with several records = one candidate. Resubmitting replaces the previous grouping."""
+    return radar.submit_clusters(task_id, clusters)
+
+
+@tool
+def calc_market(inputs: MarketInputs) -> dict:
+    """[estimate] Preview the deterministic demand/revenue calculation (low/base/high)."""
+    return radar.calc_market(inputs)
+
+
+@tool
+def submit_estimate(task_id: str, estimate: EstimateIn) -> dict:
+    """[estimate] Submit the estimate for one unique target. The server computes the market numbers.
+    Resubmitting replaces the previous estimate for that target."""
+    return radar.submit_estimate(task_id, estimate)
+
+
+@tool
+def submit_verdict(task_id: str, verdict: VerdictIn) -> dict:
+    """[verify] Submit the verdict for one estimated target. Any not_reproduced/contradicted check
+    requires status 'flagged'."""
+    return radar.submit_verdict(task_id, verdict)
+
+
+def main() -> None:
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()

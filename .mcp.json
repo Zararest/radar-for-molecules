@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "radar": {
+      "command": ".venv/bin/python",
+      "args": ["-m", "radar_mcp.server"]
+    }
+  }
+}
