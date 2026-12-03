@@ -8,7 +8,7 @@ import pytest
 from radar_mcp.config import load_config
 from radar_mcp.engine import GateError, Radar
 from radar_mcp.schemas import (
-    ESTIMATE_SECTIONS, ClusterIn, EstimateIn, MarketContextIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn,
+    ESTIMATE_SECTIONS, ClusterIn, EstimateIn, LinkDecision, MarketContextIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn,
     VerdictIn,
 )
 
@@ -163,8 +163,20 @@ def test_full_run_and_gates(radar):
     (t_dd,) = radar.create_tasks("dedup")["task_ids"]
     assert radar.submit_clusters(t_dd, [ClusterIn(member_record_ids=[r1["record_id"]], canonical_name="XYZ-101",
                                                   rationale="only one")])["accepted"] is False
-    ok = radar.submit_clusters(t_dd, [ClusterIn(member_record_ids=[r1["record_id"], r2["record_id"]],
-                                                canonical_name="XYZ-101", rationale="same drug, same trial")])
+    # The pre-step proposed a link (same registry ID): it must be decided, and the grouping must follow it
+    task = radar.get_task(t_dd, "haiku")
+    (proposal,) = task["input"]["link_proposals"]
+    assert proposal["record_ids"] == sorted([r1["record_id"], r2["record_id"]])
+    assert "NCT01234567" in proposal["reasons"][0]
+    both = [ClusterIn(member_record_ids=[r1["record_id"], r2["record_id"]], canonical_name="XYZ-101",
+                      rationale="same drug, same trial")]
+    undecided = radar.submit_clusters(t_dd, both)
+    assert undecided["accepted"] is False and "no decision for the link proposal" in undecided["errors"][0]
+    rejected = radar.submit_clusters(t_dd, both, [LinkDecision(record_ids=proposal["record_ids"], accepted=False,
+                                                               reason="разные исследования")])
+    assert "is rejected, but the records are in one cluster" in rejected["errors"][0]
+    ok = radar.submit_clusters(t_dd, both, [LinkDecision(record_ids=proposal["record_ids"], accepted=True,
+                                                         reason="одно исследование, общий номер")])
     assert ok == {"accepted": True, "unique_targets": 1, "merged_clusters": 1}
     radar.complete_task(t_dd, "Merged two events of one trial")
     assert radar.complete_step("dedup", "Two events of the same trial merged into one target.")["passed"]
@@ -181,7 +193,9 @@ def test_full_run_and_gates(radar):
     assert task["input"]["items"] == [{"unique_id": "U-001", "name": "XYZ-101"}]
     assert [n["node_id"] for n in task["input"]["market_context"]["funnel"]] == ["prev", "inc", "inc2"]
     item = radar.get_item(t_es, "U-001")
-    assert item["market_context"]["guideline"]["clinrec_id"] == "1_1"
+    assert radar.get_reference(t_es, "context")["content"]["guideline"]["clinrec_id"] == "1_1"
+    assert task["input"]["company_profile"] == "профиль компании не задан"
+    assert {"context", "schema:cohort", "schema:market"} <= set(task["reference"])
     assert item["candidate"]["records"][0]["handoff"]["useful_sources"][0]["source_id"] == sid
     assert item["sources_from_search"][0]["source_id"] == sid
     with pytest.raises(GateError):
@@ -627,7 +641,7 @@ def test_market_populations_come_from_funnel_nodes(radar):
     item = radar.get_item(t, "U-001")
     checks = {c["check"]: c["passed"] for c in item["automatic_checks"]}
     assert checks["market numbers match the script"]
-    assert item["market_context"]["funnel"][0]["node_id"] == "prev"
+    assert radar.get_reference(t, "context")["content"]["funnel"][0]["node_id"] == "prev"
     assert "monthly" not in item["estimate"]["market"]["scenarios"]["base"]
 
 

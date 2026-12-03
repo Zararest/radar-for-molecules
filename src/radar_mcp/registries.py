@@ -5,10 +5,12 @@ recorded responses). Every rendered text keeps the site's own labels so that quo
 from __future__ import annotations
 
 import re
+import ssl
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
+import certifi
 import httpx
 from bs4 import BeautifulSoup
 
@@ -29,8 +31,16 @@ RU_MONTHS = {"янв": 1, "фев": 2, "мар": 3, "апр": 4, "мая": 5, "�
 _catalogue: dict = {"at": 0.0, "items": None}
 
 
+def _tls() -> ssl.SSLContext:
+    """Certificate check against both the system trust store and certifi's bundle: some Russian state sites
+    (zakupki.gov.ru) use a national root CA that is in the system store of machines that trust it, not in certifi."""
+    ctx = ssl.create_default_context()
+    ctx.load_verify_locations(certifi.where())
+    return ctx
+
+
 def _client() -> httpx.Client:
-    return httpx.Client(follow_redirects=True, timeout=90, headers={"User-Agent": USER_AGENT})
+    return httpx.Client(follow_redirects=True, timeout=90, headers={"User-Agent": USER_AGENT}, verify=_tls())
 
 
 def _get(url: str, params: dict | None = None) -> httpx.Response:
@@ -387,3 +397,187 @@ def epmc_search(query: str, limit: int) -> tuple[int, list[dict]]:
     data = _get(EPMC_API, {"query": query, "format": "json", "resultType": "core",
                            "pageSize": str(max(1, min(limit, 25)))}).json()
     return data.get("hitCount", 0), data.get("resultList", {}).get("result", [])
+
+
+# ----------------------------------------------------------------- procurement (zakupki.gov.ru)
+PROC_URL = "https://zakupki.gov.ru/epz/order/extendedsearch/results.html"
+PROC_BASE = "https://zakupki.gov.ru"
+
+
+def procurement_url(query: str, per_page: int = 50) -> str:
+    """Search of the unified procurement system (44-ФЗ and 223-ФЗ), newest updates first."""
+    return f"{PROC_URL}?{urlencode({'searchString': query.strip(), 'morphology': 'on', 'sortBy': 'UPDATE_DATE', 'sortDirection': 'false', 'recordsPerPage': f'_{per_page}'})}"
+
+
+def _clean(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def parse_procurement(html: str) -> tuple[int, list[dict]]:
+    """(total found, purchases) of a zakupki.gov.ru search results page."""
+    soup = BeautifulSoup(html, "html.parser")
+    total_node = soup.find(class_="search-results__total")
+    m = re.search(r"(\d[\d\s\xa0]*)", total_node.get_text(" ") if total_node else "")
+    rows = []
+    for block in soup.find_all(class_="search-registry-entry-block"):
+        head = block.find(class_="registry-entry__header-top__title")
+        law_method = _clean(head.get_text(" ")) if head else ""
+        law, _, method = law_method.partition(" ")
+        number = block.find(class_="registry-entry__header-mid__number")
+        link = number.find("a") if number else None
+        status = block.find(class_="registry-entry__header-mid__title")
+        row = {"law": law, "method": method.strip(), "number": _clean(number.get_text(" ")).lstrip("№ ").strip()
+               if number else "", "status": _clean(status.get_text(" ")) if status else "",
+               "url": (PROC_BASE + link["href"] if link["href"].startswith("/") else link["href"])
+               if link and link.get("href") else "",
+               "subject": "", "customer": ""}
+        for b in block.find_all(class_="registry-entry__body-block"):
+            title = _clean(b.find(class_="registry-entry__body-title").get_text(" ")) if b.find(
+                class_="registry-entry__body-title") else ""
+            value = b.find(class_=["registry-entry__body-value", "registry-entry__body-href"])
+            value = _clean(value.get_text(" ")) if value else ""
+            if title.startswith("Объект закупки"):
+                row["subject"] = value
+            elif title.startswith(("Заказчик", "Организация, осуществляющая")):
+                row["customer"] = value
+                row["customer_role"] = title
+        price = block.find(class_="price-block__value")
+        row["initial_price_text"] = _clean(price.get_text(" ")) if price else ""
+        row["initial_price_rub"] = ru_number(row["initial_price_text"].replace("₽", ""))
+        titles = block.find_all(class_="data-block__title")
+        for t in titles:
+            val = t.find_next_sibling(class_="data-block__value")
+            key = {"Размещено": "posted", "Обновлено": "updated",
+                   "Окончание подачи заявок": "deadline"}.get(_clean(t.get_text(" ")))
+            if key and val is not None:
+                row[key] = _clean(val.get_text(" "))
+        rows.append(row)
+    total = int(re.sub(r"\D", "", m.group(1))) if m else len(rows)
+    return total, rows
+
+
+def render_procurement(query: str, total: int, rows: list[dict]) -> str:
+    lines = [f"Единая информационная система в сфере закупок. Поиск: «{query}». Найдено: {total} записей"]
+    if not rows:
+        lines.append("Закупок не найдено.")
+    for r in rows:
+        lines += [
+            "---",
+            f"{r['law']} {r['method']}",
+            f"№ {r['number']} - {r['status']}",
+            f"Объект закупки: {r['subject']}",
+            f"{r.get('customer_role') or 'Заказчик'}: {r['customer']}",
+            f"Начальная цена: {r['initial_price_text']}",
+            f"Размещено: {r.get('posted', '')}; Обновлено: {r.get('updated', '')}; "
+            f"Окончание подачи заявок: {r.get('deadline', '')}",
+            f"Ссылка: {r['url']}",
+        ]
+    return "\n".join(lines)
+
+
+def procurement_search(query: str) -> tuple[str, int, list[dict]]:
+    """(url, total, rows). Network."""
+    url = procurement_url(query)
+    total, rows = parse_procurement(_get(url).text)
+    return url, total, rows
+
+
+# ----------------------------------------------------------------- Rospatent (new.fips.ru)
+FIPS_URL = "https://new.fips.ru/registers-doc-view/fips_servlet?DB=RUPAT&DocNumber={n}&TypeFile=html"
+PATENT_TERM_YEARS = 20
+
+
+def patent_url(number: str) -> str:
+    core = re.sub(r"\s+[A-ZА-Я]\d?\s*$", "", number.strip().upper())  # drop a kind code such as 'C2'
+    digits = re.sub(r"\D", "", core)
+    if not 5 <= len(digits) <= 8:
+        raise ValueError(f"A Russian patent number has 5-8 digits (e.g. 2611400 or RU 2 611 400), got '{number}'.")
+    return FIPS_URL.format(n=digits)
+
+
+def _dmy(raw: str) -> str:
+    """'23.04.2015' -> '2015-04-23' ('' if none)."""
+    m = re.search(r"(\d{2})\.(\d{2})\.(\d{4})", raw or "")
+    return f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else ""
+
+
+def parse_patent(html: str) -> dict:
+    """Bibliographic fields of a patent page of the Rospatent register. The expiry is stated only when the
+    page gives it (extension); otherwise `term_end_estimate` = start of the term + 20 years."""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style"]):
+        tag.decompose()
+    number = soup.find(id="top4")
+    kind = soup.find(id="top6")
+    title = soup.find(id="B542")
+    status, fee = "", ""
+    for tr in soup.select("table.Status tr"):
+        cells = tr.find_all("td")
+        if len(cells) >= 2:
+            label, value = _clean(cells[0].get_text(" ")), _clean(cells[1].get_text(" "))
+            if label.startswith("Статус"):
+                status = value
+            elif label.startswith("Пошлина"):
+                fee = value
+    bib = soup.find(id="bib")
+    bib_text = _clean(bib.get_text(" ")) if bib else ""
+
+    def after(label: str) -> str:
+        m = re.search(re.escape(label) + r"\s*:?\s*([^()]*?)(?=\s*\(\d{2}\)|\s*Дата |\s*Приоритет|\s*Адрес|$)",
+                      bib_text)
+        return m.group(1).strip(" ,") if m else ""
+
+    holder = re.search(r"\(73\) Патентообладатель\(и\):\s*(.+?)(?=\s*\(\d{2}\)|$)", bib_text)
+    authors = re.search(r"\(72\) Автор\(ы\):\s*(.+?)(?=\s*\(73\)|$)", bib_text)
+    application = re.search(r"\(21\)\(22\) Заявка:\s*(\d+)\s*,\s*(\d{2}\.\d{2}\.\d{4})", bib_text)
+    start = _dmy(after("(24) Дата начала отсчета срока действия патента"))
+    extended = re.search(r"продл[её]н[^.]*?до\s*(\d{2}\.\d{2}\.\d{4})", soup.get_text(" "), flags=re.I)
+    abstract = soup.find(id="Abs")
+    out = {
+        "number": _clean(number.get_text(" ")) if number else "", "kind": _clean(kind.get_text(" ")) if kind else "",
+        "title": _clean(title.get_text(" ")).removeprefix("(54)").strip() if title else "",
+        "status": status, "fee": fee,
+        "application": application.group(1) if application else "",
+        "application_date": _dmy(application.group(2)) if application else "",
+        "term_start": start, "registered": _dmy(after("Дата регистрации")),
+        "published": _dmy(after("(45) Опубликовано")),
+        "holders": holder.group(1).strip() if holder else "",
+        "authors": authors.group(1).strip() if authors else "",
+        "extended_until": _dmy(extended.group(1)) if extended else "",
+        "abstract": _clean(abstract.get_text(" ")).removeprefix("(57) Реферат:").strip() if abstract else "",
+    }
+    if start and not out["extended_until"]:
+        y, rest = start.split("-", 1)
+        out["term_end_estimate"] = f"{int(y) + PATENT_TERM_YEARS}-{rest}"
+    return out
+
+
+def render_patent(p: dict, page_text: str) -> str:
+    lines = [
+        f"Роспатент: патент RU {p['number']} {p['kind']}",
+        f"(54) Название: {p['title']}",
+        f"Статус: {p['status']}",
+        f"Пошлина: {p['fee']}",
+        f"(21)(22) Заявка: {p['application']}, {p['application_date']}",
+        f"(24) Дата начала отсчета срока действия патента: {p['term_start']}",
+        f"Дата регистрации: {p['registered']}",
+        f"(45) Опубликовано: {p['published']}",
+        f"(73) Патентообладатель(и): {p['holders']}",
+        f"(72) Автор(ы): {p['authors']}",
+    ]
+    if p["extended_until"]:
+        lines.append(f"Срок действия продлён до: {p['extended_until']}")
+    lines += ["", "Текст страницы реестра:", page_text]
+    text = "\n".join(lines)
+    return text[:MAX_TEXT]
+
+
+def patent_read(number: str) -> tuple[str, dict, str]:
+    """(url, parsed fields, text to cache). Network. The page is in windows-1251."""
+    url = patent_url(number)
+    resp = _get(url)
+    html = resp.content.decode("cp1251", errors="replace")
+    p = parse_patent(html)
+    if not p["number"] and not p["title"]:
+        raise ValueError(f"No patent document for {number} in the Rospatent register.")
+    return url, p, render_patent(p, html_to_text(html.split("<body", 1)[-1]))

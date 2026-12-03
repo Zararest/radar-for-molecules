@@ -51,7 +51,9 @@ sequenceDiagram
     R-->>M: task_ids + spawn spec (agent, model, effort)
     M->>S: spawn with that model/effort: "task_id: T-search-01" (nothing else)
     S->>R: get_task(task_id)
-    R-->>S: brief (domain rules) + input + output_schema
+    R-->>S: brief (domain rules) + input + list of reference parts
+    S->>R: get_reference(task_id, part)
+    R-->>S: glossary / sources / fields / schema / ...
     loop research
         S->>R: fetch_source / source tools (ctgov_search, clinrec_read, price_limits, ...)
         R->>W: HTTP request

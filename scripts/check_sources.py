@@ -67,6 +67,28 @@ def check_ctgov_all_trials():
     return f"{total} trials of fremanezumab, {with_ids} of {len(studies)} returned with secondary IDs"
 
 
+def check_procurement_search():
+    url, total, rows = registries.procurement_search("талазопариб")
+    assert total and rows and rows[0]["number"] and rows[0]["initial_price_text"], (total, rows[:1])
+    r = rows[0]
+    return f"{total} purchases; newest: {r['law']} № {r['number']} {r['initial_price_text']} ({r['customer'][:50]})"
+
+
+def check_patent_read():
+    url, p, text = registries.patent_read("2611400")
+    assert p["title"] and p["term_start"] and p["holders"], p
+    return f"RU {p['number']}: {p['title'][:50]} - {p['status'][:40]}; {len(text)} chars"
+
+
+def check_browser_backend():
+    fetch = sources.browser_backend()
+    if fetch is None:
+        return "skipped: Playwright is not installed (optional extra radar-mcp[browser])"
+    title, text, _ = fetch("https://www.chictr.org.cn/searchproj.html")
+    assert len(text.strip()) > 200, text[:200]
+    return f"ChiCTR search page through the browser: {len(text)} chars, title {title[:50]}"
+
+
 def check_pdf():
     title, text, ctype = sources.fetch_url(PDF_URL)
     assert ctype == "application/pdf" and "[стр. 1]" in text, (ctype, text[:200])
@@ -74,7 +96,8 @@ def check_pdf():
 
 
 CHECKS = [check_clinrec_search, check_clinrec_read, check_price_limits, check_grls_search, check_grls_card,
-          check_pubs_search, check_ctgov_all_trials, check_pdf]
+          check_pubs_search, check_ctgov_all_trials, check_procurement_search, check_patent_read,
+          check_browser_backend, check_pdf]
 
 
 def main() -> int:

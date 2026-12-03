@@ -1,4 +1,5 @@
-"""Harness adapters: subagent files generated from adapters/agents/*.md and radar.toml, one writer per harness.
+"""Harness adapters: subagent files generated from adapters/agents/*.md and radar.toml, one writer per harness,
+and the main-agent skill from adapters/skills/radar.md with a generated section on how to start subagents (A5).
 
 Claude Code files are committed; files for other harnesses are generated on demand (start_run preflight,
 prepare_harness, `radar-mcp adapters`). Every file carries a hash of its inputs, so a stale file is detectable.
@@ -15,6 +16,9 @@ from pathlib import Path
 from .config import Config, load_config
 
 GENERATOR = "scripts/gen_adapters.py"
+SKILL_SOURCE = Path("adapters") / "skills" / "radar.md"
+SKILL_MARKER = "<!-- harness: how to start subagents -->"
+TIER_RU = {"small": "младшая", "medium": "средняя", "large": "старшая"}
 
 
 def parse(path: Path) -> tuple[dict, str]:
@@ -32,6 +36,17 @@ def parse(path: Path) -> tuple[dict, str]:
 
 def inputs_hash(source_text: str, model: str, effort: str) -> str:
     return hashlib.sha256(f"{source_text}\0{model}\0{effort}".encode()).hexdigest()[:16]
+
+
+def _models_line(models: dict[str, str]) -> str:
+    return "; ".join(f"{TIER_RU[t]} (`{t}`) - `{m}`" for t, m in models.items())
+
+
+def _smoke_line(config: Config, harness: str) -> str:
+    if config.requires_smoke(harness):
+        return ("- Сервер требует на этом харнессе один запуск `smoke`, дошедший до шага оценки, прежде чем "
+                "разрешить другие профили.")
+    return "- Сервер не требует запуска `smoke` на этом харнессе, но для проверки настроек он полезен."
 
 
 class ClaudeWriter:
@@ -58,6 +73,20 @@ class ClaudeWriter:
                   f"inputs: {digest} -->\n")
         return f"{front}\n{header}\n{body}"
 
+    skill_path = Path(".claude") / "skills" / "radar" / "SKILL.md"
+
+    def spawn_section(self, config: Config, harness: str) -> str:
+        return "\n".join([
+            "## Как запускать субагентов (Claude Code)",
+            "- В `start_run` передавай `harness: \"claude\"`.",
+            "- Субагента запускай инструментом `Agent`: `subagent_type` = `spawn.agent` (например, `radar-search`), "
+            "`model` = `spawn.model`, `effort` = `spawn.effort`, текст задания = `task_id: T-...`. Все субагенты "
+            "шага - в одном сообщении (параллельно).",
+            f"- Модели уровней из `radar.toml`: {_models_line(config.harness[harness])}. Сервер присылает их в "
+            "`spawn` - бери оттуда, не выбирай сам.",
+            _smoke_line(config, harness),
+        ])
+
 
 class CodexWriter:
     """Codex: .codex/agents/radar-<step>.toml. Codex takes a subagent's model from this file, so it is
@@ -83,6 +112,23 @@ class CodexWriter:
             "",
         ])
 
+    skill_path = Path(".codex") / "skills" / "radar" / "SKILL.md"
+
+    def spawn_section(self, config: Config, harness: str) -> str:
+        return "\n".join([
+            "## Как запускать субагентов (Codex)",
+            f"- В `start_run` передавай `harness: \"{harness}\"`.",
+            "- Субагента запускай как именованного агента: имя = `spawn.agent` (например, `radar-search`; файл "
+            "`.codex/agents/radar-<шаг>.toml`). Текст задания - только `task_id: T-...`.",
+            "- **Никогда не указывай модель или усилие в тексте задания**: это не действует. Модель и усилие "
+            "закреплены в файле агента; сервер пишет эти файлы под профиль запуска при `start_run` и просит "
+            "перезапустить сессию, если файлы изменились.",
+            "- `spawn.model` и `spawn.effort` из `create_tasks` - для сверки: если агент сообщает о другой модели "
+            "(предупреждение о модели в итоге задачи), остановись и скажи пользователю перезапустить сессию.",
+            f"- Модели уровней из `radar.toml`: {_models_line(config.harness[harness])}.",
+            _smoke_line(config, harness),
+        ])
+
 
 WRITERS = {"claude": ClaudeWriter(), "codex": CodexWriter()}
 
@@ -106,7 +152,7 @@ def render_all(root: Path, config: Config, harness: str, profile: str | None = N
     if pname not in config.profiles:
         raise ValueError(f"Unknown profile '{pname}'. Available: {sorted(config.profiles)}")
     prof, models = config.profiles[pname], config.harness[harness]
-    out = []
+    out = [_skill_file(root, config, harness, writer)]
     for src in sorted((root / "adapters" / "agents").glob("*.md")):
         meta, body = parse(src)
         limits = prof.step(meta["step"])
@@ -116,6 +162,21 @@ def render_all(root: Path, config: Config, harness: str, profile: str | None = N
                                writer.render(meta, body, model, limits.effort, src.name, digest),
                                model, limits.effort))
     return out
+
+
+def _skill_file(root: Path, config: Config, harness: str, writer) -> AdapterFile:
+    """The main-agent skill for a harness: the neutral skill with the harness's section on starting subagents."""
+    src = root / SKILL_SOURCE
+    meta, body = parse(src)
+    section = writer.spawn_section(config, harness)
+    if SKILL_MARKER not in body:
+        raise ValueError(f"{SKILL_SOURCE} has no '{SKILL_MARKER}' line for the harness section")
+    digest = inputs_hash(src.read_text(encoding="utf-8"), section, "")
+    front = "\n".join(["---", f"name: {meta['name']}", f"description: {meta['description']}", "---"])
+    header = (f"<!-- Generated by {GENERATOR} from {SKILL_SOURCE.as_posix()} and radar.toml. Do not edit. "
+              f"inputs: {digest} -->\n")
+    content = f"{front}\n{header}\n{body.replace(SKILL_MARKER, section)}"
+    return AdapterFile(writer.skill_path, content, "-", "-")
 
 
 def stale(root: Path, config: Config, harness: str, profile: str | None = None) -> list[str]:

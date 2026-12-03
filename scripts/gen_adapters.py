@@ -1,4 +1,4 @@
-"""Generate harness-specific subagent files from the neutral definitions in adapters/agents/ and radar.toml.
+"""Generate harness-specific subagent files and the main-agent skill from adapters/ and radar.toml.
 
 Thin wrapper over radar_mcp.adapters (the server uses the same code for its start_run preflight).
 Claude Code: the default model of each agent comes from the default profile's tier for its step; the main agent

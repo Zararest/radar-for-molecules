@@ -21,7 +21,7 @@ class Check(NamedTuple):
 CHECKS: list[Check] = [
     # ---------------------------------------------------------------- every agent
     Check(("common",), (),
-          "Данные соответствуют `output_schema` из `get_task`: обязательные поля, типы, допустимые значения",
+          "Данные соответствуют схеме `get_reference(task_id, \"schema\")`: обязательные поля, типы, допустимые значения",
           "Прочитай `errors`: там путь к полю и причина. Исправь поле и отправь снова."),
     Check(("common",), ("is not in the server cache",),
           "Каждый `source_id` (в `evidence`, `handoff.useful_sources` и других полях) есть в кэше сервера",
@@ -50,6 +50,13 @@ CHECKS: list[Check] = [
           "`fetch_source`: страница содержит текст",
           "Страница заблокирована или рисуется JavaScript. Посмотри статус источника в реестре, найди другой "
           "источник и отметь пробел."),
+    Check(("common",), ("needs the browser backend",),
+          "`fetch_source`: сайты с доступом `browser` в реестре загружаются только браузерным модулем сервера; без "
+          "него запрос отклоняется (сервер отмечает источник как пропущенный)",
+          "Найди замену (другой реестр, ClinicalTrials.gov, сообщения компании) и отметь пробел."),
+    Check(("common",), ("Unknown reference part",),
+          "`get_reference`: часть из списка `reference` в ответе `get_task`",
+          "Возьми название части из `reference`."),
     Check(("common",), ("Write a summary",),
           "`complete_task`: итог задачи не короче 10 символов",
           "Напиши, что сделано, что не получилось и почему."),
@@ -82,6 +89,12 @@ CHECKS: list[Check] = [
                        "No clusters submitted"),
           "Каждая запись ровно в одном кластере; номера записей существуют; разбиение отправлено",
           "Добавь пропущенные записи, убери повторы и неизвестные номера, отправь всё разбиение заново."),
+    Check(("dedup",), ("is not a link proposal", "is decided more than once", "no decision for the link proposal"),
+          "`link_decisions`: ровно одно решение на каждое предложение связи из `input.link_proposals`",
+          "Добавь решения для всех предложений, убери лишние и повторы."),
+    Check(("dedup",), ("is accepted, but the records", "is rejected, but the records"),
+          "Разбиение следует решениям: принятые связи - в одном кластере, отклонённые - в разных",
+          "Исправь кластеры или решение по связи."),
     Check(("dedup",), ("get_records is available after",),
           "`get_records` работает после шага поиска", "Вызывай его только в своей задаче удаления повторов."),
 
@@ -172,6 +185,9 @@ CHECKS: list[Check] = [
     Check(("final",), ("has an incomplete dossier",),
           "Кандидат с неполным досье - только с `accept_incomplete_reason`",
           "Объясни выбор или возьми другого кандидата."),
+    Check(("final",), ("ranks above a complete one",),
+          "Неполное досье выше полного - только с `rank_over_complete_reason`",
+          "Объясни, почему кандидат важнее кандидатов с полным досье, или поставь полные досье выше."),
 ]
 
 

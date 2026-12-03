@@ -6,7 +6,10 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from radar_mcp import checks, domain_docs, language, source_registry
+from radar_mcp.store import GateError
 
 ROOT = Path(__file__).resolve().parents[1]
 DOMAIN = ROOT / "domain" / "pharma"
@@ -87,7 +90,7 @@ def _template(node) -> str | None:
 
 # Agent-facing code of engine.py that refuses or warns (main-agent methods are left out).
 REFUSING = {"_run", "_task_for_step", "_task_with_tool", "_quote_error", "_handoff_errors", "_evidence_errors",
-            "_model_check", "get_item", "complete_task", "ctgov_search", "clinrec_read", "fetch_source",
+            "_model_check", "get_item", "get_reference", "_link_issues", "complete_task", "ctgov_search", "clinrec_read", "fetch_source",
             "read_source", "find_in_source", "add_target_record", "get_records", "submit_clusters",
             "_partition_issues", "_sourced_number_errors", "_source_errors", "_funnel_errors", "submit_context",
             "_market_errors", "submit_market", "_section_errors", "_deprioritize_error", "submit_estimate_section",
@@ -141,7 +144,7 @@ def test_glossary_is_parsable_and_covers_the_core_terms():
     assert {"ecog", "nda", "brca1/2"} <= g.kept_latin
 
 
-def test_brief_includes_the_glossary(tmp_path):
+def test_brief_and_reference_parts(tmp_path):
     from radar_mcp.config import load_config
     from radar_mcp.engine import Radar
     from radar_mcp.schemas import RunSpec, SearchTaskIn
@@ -150,9 +153,20 @@ def test_brief_includes_the_glossary(tmp_path):
                             countries=["US"]))
     (t,) = radar.create_tasks("search", [SearchTaskIn(country="US", focus="trials")])["task_ids"]
     task = radar.get_task(t, "sonnet")
-    assert "# Глоссарий" in task["brief"] and "## Порядок работы" in task["brief"]
-    ids = {s["id"] for s in task["sources"]}
-    assert "T-CTG" in ids and "R-FDA" in ids and "R-PMDA" not in ids
+    brief = task["brief"]
+    assert "## Порядок работы" in brief and "## Правила" in brief and "# Глоссарий" not in brief
+    assert "## Поля" not in brief and "## Что проверяет сервер" not in brief
+    assert {"glossary", "sources", "fields", "schema", "server_checks", "explanations"} == set(task["reference"])
+    assert "# Глоссарий" in radar.get_reference(t, "glossary")["content"]
+    sources = radar.get_reference(t, "sources")["content"]
+    ids = {s["id"] for s in sources["registry"]}
+    assert "T-CTG" in ids and "R-FDA" in ids and "R-PMDA" not in ids and all(s["notes"] for s in sources["registry"])
+    assert "Что взять" in sources["how_to_use"] or "|" in sources["how_to_use"]
+    assert "`event_date`" in radar.get_reference(t, "fields")["content"]
+    assert "date_kind" in radar.get_reference(t, "schema")["content"]["properties"]
+    assert "Цитата" in radar.get_reference(t, "server_checks")["content"]
+    with pytest.raises(GateError, match="Unknown reference part"):
+        radar.get_reference(t, "context")
 
 
 # ---------------------------------------------------------------- repository hygiene (E2)

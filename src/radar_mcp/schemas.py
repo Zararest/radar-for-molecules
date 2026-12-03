@@ -127,6 +127,11 @@ class TargetRecordIn(BaseModel):
                                      "событие не привязано к стране (например, центров ещё нет)")
     registry: str = Field(description="ClinicalTrials.gov, jRCT, JPRN, ChiCTR, CDE, FDA, PMDA, NMPA, publication, other")
     registry_id: str | None = None
+    secondary_ids: list[str] = Field(
+        default_factory=list, description="Номера того же исследования в других реестрах (jRCT, ChiCTR, EudraCT, коды "
+        "спонсора). Для ClinicalTrials.gov сервер добавляет их сам из записи реестра")
+    trial_title: str | None = Field(default=None, description="Название исследования как в реестре (на языке "
+                                    "реестра), если запись об исследовании")
     summary: str = Field(min_length=20, description="Что это за кандидат (развёрнутое объяснение)")
     results: str | None = Field(default=None, description="Полученные результаты/эксперименты, если есть")
     line_of_therapy: str | None = Field(default=None, description="Линия терапии")
@@ -141,6 +146,14 @@ class TargetRecordIn(BaseModel):
     evidence: list[Evidence] = Field(min_length=1)
     reasoning: str = Field(min_length=10, description="Почему находка относится к цели запуска")
     handoff: Handoff
+
+
+class LinkDecision(BaseModel):
+    """The dedup agent's decision on one link proposal of the server (decision D41)."""
+
+    record_ids: list[str] = Field(min_length=2, description="Записи предложения - как в `link_proposals`")
+    accepted: bool = Field(description="true - записи об одном кандидате (в одном кластере); false - разные")
+    reason: str = Field(min_length=5, description="Почему принято или отклонено (по-русски)")
 
 
 class ClusterIn(BaseModel):
@@ -561,6 +574,19 @@ class VerdictIn(BaseModel):
         return self
 
 
+class CompanyProfile(BaseModel):
+    """The company's own data (company_profile.toml at the project root, optional). Frozen into the run spec."""
+
+    capabilities: list[str] = Field(default_factory=list, description="Возможности и технологии компании")
+    modalities: list[str] = Field(default_factory=list, description="Какие типы препаратов компания может производить")
+    budget_rub_min: float | None = Field(default=None, ge=0, description="Бюджет на проект, от (руб.)")
+    budget_rub_max: float | None = Field(default=None, ge=0, description="Бюджет на проект, до (руб.)")
+    preferred_options: list[Literal["develop", "license", "manufacture"]] = Field(
+        default_factory=list, description="Предпочтительные варианты: разработка, лицензирование, производство")
+    therapeutic_areas: list[str] = Field(default_factory=list, description="Интересующие терапевтические области")
+    notes: str = ""
+
+
 class ReleaseItem(BaseModel):
     unique_id: str
     rank: int = Field(ge=1)
@@ -568,3 +594,5 @@ class ReleaseItem(BaseModel):
     accept_incomplete_reason: str | None = Field(
         default=None, description="Обязательно, если верификатор признал досье неполным"
     )
+    rank_over_complete_reason: str | None = Field(
+        default=None, description="Обязательно, если неполное досье стоит выше полного: почему оно важнее")

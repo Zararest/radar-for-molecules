@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS sources (
 CREATE TABLE IF NOT EXISTS records (
     record_id TEXT, run_id TEXT, kind TEXT, task_id TEXT, ref TEXT,
     data TEXT, created_at TEXT, superseded_at TEXT, PRIMARY KEY (run_id, record_id));
+CREATE TABLE IF NOT EXISTS harness_smoke (harness TEXT PRIMARY KEY, run_id TEXT, reached_at TEXT);
 """
 # Columns added after the first runs: (table, column, type). Added to older databases on open.
 MIGRATIONS = [("runs", "stopped_reason", "TEXT"), ("records", "superseded_at", "TEXT")]
@@ -73,7 +74,11 @@ class Store:
         return run_id
 
     def create_run(self, spec: dict) -> str:
-        run_id = "R" + datetime.now().strftime("%Y%m%d-%H%M%S")
+        base = run_id = "R" + datetime.now().strftime("%Y%m%d-%H%M%S")
+        n = 1
+        while self.db.execute("SELECT 1 FROM runs WHERE run_id=?", (run_id,)).fetchone():  # two runs in one second
+            n += 1
+            run_id = f"{base}-{n}"
         self.db.execute("INSERT INTO runs (run_id, spec, created_at, current_step) VALUES (?,?,?,?)",
                         (run_id, json.dumps(spec, ensure_ascii=False), now(), "search"))
         for step in STEPS:
@@ -128,6 +133,15 @@ class Store:
         rows = self.db.execute("SELECT step, status, decision FROM steps WHERE run_id=?", (run_id,)).fetchall()
         order = {s: i for i, s in enumerate(STEPS)}
         return sorted((dict(r) for r in rows), key=lambda r: order[r["step"]])
+
+    # ---------- harness smoke runs (A4) ----------
+    def smoke_passed(self, harness: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM harness_smoke WHERE harness=?", (harness,)).fetchone()
+        return dict(row) if row else None
+
+    def record_smoke(self, harness: str, run_id: str) -> None:
+        self.db.execute("INSERT OR IGNORE INTO harness_smoke VALUES (?,?,?)", (harness, run_id, now()))
+        self.db.commit()
 
     # ---------- tasks ----------
     def add_task(self, run_id: str, step: str, payload: dict) -> str:

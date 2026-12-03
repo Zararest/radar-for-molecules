@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import re
@@ -75,13 +76,47 @@ def fetch_url(url: str) -> tuple[str, str, str]:
     if "json" in ctype:
         return url, json.dumps(resp.json(), ensure_ascii=False, indent=1)[:MAX_TEXT], ctype
     if "html" in ctype or "xml" in ctype:
-        soup = BeautifulSoup(resp.text, "html.parser")
-        for tag in soup(["script", "style", "noscript"]):
-            tag.decompose()
-        title = soup.title.get_text(strip=True) if soup.title else url
-        text = re.sub(r"\n\s*\n+", "\n\n", soup.get_text("\n"))
-        return title, text[:MAX_TEXT], ctype
+        title, text = html_text(resp.text, url)
+        return title, text, ctype
     return url, resp.text[:MAX_TEXT], ctype
+
+
+def html_text(html: str, url: str) -> tuple[str, str]:
+    """(title, text) of an HTML page, as fetch_url renders it."""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+    title = soup.title.get_text(strip=True) if soup.title else url
+    text = re.sub(r"\n\s*\n+", "\n\n", soup.get_text("\n"))
+    return title or url, text[:MAX_TEXT]
+
+
+# ----------------------------------------------------------------- optional browser backend (C4)
+BROWSER_INSTALL = "pip install 'radar-mcp[browser]' && playwright install chromium"
+
+
+def browser_backend():
+    """A fetch function that renders pages in headless Chromium, or None when Playwright is not installed.
+    Used only for registry entries with access "browser" (sites that block plain HTTP)."""
+    if importlib.util.find_spec("playwright") is None:
+        return None
+    return playwright_fetch
+
+
+def playwright_fetch(url: str) -> tuple[str, str, str]:
+    """(title, text, content_type) of a page rendered in headless Chromium. Raises on navigation errors."""
+    from playwright.sync_api import sync_playwright  # optional dependency
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(user_agent=f"Mozilla/5.0 {USER_AGENT}")
+            page.goto(url, wait_until="networkidle", timeout=60_000)
+            html = page.content()
+        finally:
+            browser.close()
+    title, text = html_text(html, url)
+    return title, text, "text/html"
 
 
 def pdf_text(data: bytes) -> tuple[str, str]:

@@ -112,7 +112,6 @@ For Codex, `start_run` with `harness: "codex"` generates `.codex/agents/*.toml` 
 | W7 | Token cost isn't measured | Tool calls per task and their timing are now counted (`run_report.py`); tokens are visible only in the harness |
 | W8 | The low/high scenarios set *all* inputs to their low/high at once (`months_to_peak` inverted: low = slower uptake) | This gives extreme bounds |
 | W9 | Rule-breaking calls are returned as normal results with an `error` field, not MCP errors | Agents may ignore them |
-| W10 | The estimate task's `get_task` grew with the fixed instruction structure, the glossary and the source list | About 54 000 characters (was about 29 000); a harness may truncate large tool results |
 
 ## What to watch during the test run
 

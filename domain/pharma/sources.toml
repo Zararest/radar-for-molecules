@@ -6,7 +6,8 @@
 #   country   US | JP | CN | RU | GLOBAL (GLOBAL: not tied to one country)
 #   kind      trials | regulatory | russia | publications
 #   provides  dossier sections: events, cohort, regimen, evidence, competition, demand, product
-#   access    server tools, "fetch_source" (any page or PDF) or "browser" (needs a real browser; not available yet)
+#   access    server tools, "fetch_source" (any page or PDF) or "browser" (fetch_source through the optional browser
+#             backend: `pip install radar-mcp[browser]` + `playwright install chromium`; without it fetch_source refuses)
 #   url       main address
 #   match     optional URL prefixes (host/path, no scheme, no "www.") that identify this source in the cache;
 #             default: the host of url
@@ -317,12 +318,16 @@ name = "Госзакупки (zakupki.gov.ru)"
 country = "RU"
 kind = "russia"
 provides = ["demand"]
-access = ["fetch_source"]
+access = ["procurement_search", "fetch_source"]
 url = "https://zakupki.gov.ru"
+match = ["zakupki.gov.ru"]
 status = "works"
-status_note = "Поиск по МНН отдаётся сервером (без JavaScript)"
-notes = """Закупки препарата и аналогов: число закупок, объёмы, цены контрактов. Помогает проверить спрос и \
-фактическую цену. Дата информации - дата контракта или период выборки."""
+status_note = "Поиск отдаётся сервером (без JavaScript): число закупок, заказчик, объект, начальная цена, даты"
+notes = """Закупки препарата и аналогов: `procurement_search(task_id, query)` по МНН или торговому наименованию \
+возвращает число найденных закупок и до 50 последних (закон, способ, номер, статус, объект, заказчик, начальная \
+цена, даты, ссылка). Помогает проверить спрос и фактическую цену. Начальная цена - цена всей закупки, а не упаковки: \
+цену упаковки бери из карточки закупки (`fetch_source` по ссылке) или из RU-PRICES. Дата информации - дата \
+размещения или период выборки."""
 
 [[source]]
 id = "RU-PATENT"
@@ -330,13 +335,16 @@ name = "Роспатент (new.fips.ru)"
 country = "RU"
 kind = "russia"
 provides = ["product"]
-access = ["fetch_source"]
+access = ["patent_read", "fetch_source"]
 url = "https://new.fips.ru"
 match = ["new.fips.ru", "fips.ru"]
 status = "works"
-status_note = "Работает по номеру патента; поиск не проверялся"
-notes = """Полный текст патента, даты, срок действия. Номер патента найди веб-поиском или в сообщениях компании, \
-затем загрузи страницу патента по номеру."""
+status_note = "Работает по номеру патента (страница в windows-1251); поиск не проверялся"
+notes = """Патент по номеру: `patent_read(task_id, number)` возвращает название, статус (действует или нет), \
+патентообладателя, дату заявки, дату начала срока действия, дату публикации, реферат и кэширует полный текст. \
+Срок окончания стоит на странице только при продлении; иначе сервер даёт `term_end_estimate` (начало срока + 20 лет) - \
+это расчёт, а не данные реестра: в досье он допущение. Номер патента найди веб-поиском, в сообщениях компании \
+или в патентных базах других стран (семейство патентов)."""
 
 [[source]]
 id = "RU-EAPO"

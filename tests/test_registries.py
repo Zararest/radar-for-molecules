@@ -175,3 +175,95 @@ def test_clinrec_read_toc_and_section(radar, monkeypatch):
     assert src["url"] == "https://cr.minzdrav.gov.ru/view-cr/295_4" and src["kind"] == "clinrec"
     with pytest.raises(GateError, match="No section heading"):
         radar.clinrec_read("T-x", "295_4", section="нет такого раздела")
+
+
+# ----------------------------------------------------------------- procurement and patents (C2)
+def test_procurement_parsing():
+    total, rows = registries.parse_procurement(_fixture("zakupki_talazoparib.html"))
+    assert total == 645 and len(rows) == 3
+    first, _, third = rows
+    assert first["law"] == "44-ФЗ" and first["method"] == "Электронный аукцион"
+    assert first["number"] == "0194200000526006075" and first["initial_price_rub"] == 2499123.39
+    assert first["customer_role"].startswith("Организация, осуществляющая")
+    assert first["url"].startswith("https://zakupki.gov.ru/epz/order/notice/") and first["posted"] == "25.11.2026"
+    assert third["law"] == "223-ФЗ" and third["customer_role"] == "Заказчик" and "Талазопариб" in third["subject"]
+    assert third["url"].startswith("https://zakupki.gov.ru/223/")
+    text = registries.render_procurement("талазопариб", total, rows)
+    assert "Найдено: 645 записей" in text and "Начальная цена: 10 026 489,90 ₽" in text
+    assert "searchString=" in registries.procurement_url("талазопариб")
+
+
+def test_patent_parsing():
+    html = (FIX / "fips_2611400.html").read_bytes().decode("cp1251")
+    p = registries.parse_patent(html)
+    assert p["number"] == "2 611 400" and p["kind"] == "C2"
+    assert p["title"] == "Ранозаживляющий гель для наружного применения"
+    assert p["status"].startswith("не действует") and p["application"] == "2015115143"
+    assert p["term_start"] == "2015-04-23" and p["published"] == "2017-02-21"
+    assert p["term_end_estimate"] == "2035-04-23" and not p["extended_until"]
+    assert "ЗАО ВИТЦ" in p["holders"] and "таурин" in p["abstract"]
+    text = registries.render_patent(p, registries.html_to_text(html))
+    assert sources.quote_in_text("(24) Дата начала отсчета срока действия патента: 2015-04-23", text)
+    assert registries.patent_url("RU 2 611 400 C2").endswith("DocNumber=2611400&TypeFile=html")
+    with pytest.raises(ValueError, match="5-8 digits"):
+        registries.patent_url("12")
+    extended = html.replace("Пошлина:", "Срок действия патента продлен до 23.04.2038. Пошлина:")
+    assert registries.parse_patent(extended)["extended_until"] == "2038-04-23"
+    assert "term_end_estimate" not in registries.parse_patent(extended)
+
+
+def test_procurement_and_patent_tools_cache_sources(radar, monkeypatch):
+    total, rows = registries.parse_procurement(_fixture("zakupki_talazoparib.html"))
+    monkeypatch.setattr(registries, "procurement_search", lambda q: ("https://zakupki.gov.ru/x?q=1", total, rows))
+    html = (FIX / "fips_2611400.html").read_bytes().decode("cp1251")
+    p = registries.parse_patent(html)
+    monkeypatch.setattr(registries, "patent_read", lambda n: (registries.patent_url(n), p,
+                                                             registries.render_patent(p, "text")))
+    (task,) = radar.create_tasks("search", [SearchTaskIn(country="US", focus="ctgov")])["task_ids"]
+    with pytest.raises(GateError, match="not available at step 'search'"):
+        radar.procurement_search(task, "талазопариб")
+    monkeypatch.setattr(radar, "_task_with_tool", lambda run, task, tool: {"step": "estimate"})
+    res = radar.procurement_search("T-x", "талазопариб")
+    run_id = radar.store.active_run()
+    assert res["total_found"] == 645 and radar.store.source(run_id, res["source_id"])["kind"] == "procurement"
+    pat = radar.patent_read("T-x", "2611400")
+    assert pat["term_end_estimate"] == "2035-04-23" and "assumption" in pat["note"]
+    assert radar.patent_read("T-x", "2611400")["source_id"] == pat["source_id"]
+
+
+# ----------------------------------------------------------------- browser fetch (C4)
+def test_fetch_source_dispatches_browser_hosts(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    config = load_config(root / "radar.toml")
+    calls = []
+
+    def fake_browser(url):
+        calls.append(url)
+        return "ChiCTR", "Registration number: ChiCTR2600000001. " * 5, "text/html"
+
+    def make(browser):
+        r = Radar(tmp_path / f"runs-{bool(browser)}", root / "domain", config, browser=browser)
+        r.start_run(RunSpec(target="migraine", period_from="2026-09-01", period_to="2026-11-25", countries=["US"]))
+        return r
+
+    without = make(None)
+    without.browser = None  # as if Playwright were not installed
+    with pytest.raises(GateError, match="needs the browser backend") as e:
+        without.fetch_source("https://www.chictr.org.cn/showproj.html?proj=1")
+    assert "radar-mcp[browser]" in str(e.value)
+    log = (without.store.run_dir(without.store.active_run()) / "log.jsonl").read_text(encoding="utf-8")
+    assert '"source_skipped"' in log and "T-CHICTR" in log
+
+    with_browser = make(fake_browser)
+    res = with_browser.fetch_source("https://www.chictr.org.cn/showproj.html?proj=1")
+    assert calls == ["https://www.chictr.org.cn/showproj.html?proj=1"] and res["title"] == "ChiCTR"
+    # Hosts that are not 'browser' in the registry never go through the browser
+    import radar_mcp.sources as src_mod
+    original = src_mod.fetch_url
+    src_mod.fetch_url = lambda url: ("Page", "plain http page text " * 10, "text/html")
+    try:
+        with_browser.fetch_source("https://www.pmda.go.jp/page")
+    finally:
+        src_mod.fetch_url = original
+    assert len(calls) == 1
+    assert sources.browser_backend() is None or callable(sources.browser_backend())

@@ -1,0 +1,21 @@
+# Company profile: the company's own data for the radar (decision D43). Copy this file to company_profile.toml
+# (git-ignored) and fill it in. start_run freezes it into the run spec; the estimate and final steps receive it.
+# Every field is optional. Without the file the dossiers say "профиль компании не задан".
+
+# Capabilities and technologies (free text, Russian)
+capabilities = ["синтез малых молекул", "производство твёрдых лекарственных форм", "биоаналитическая лаборатория"]
+
+# Kinds of drugs the company can produce: small_molecule, biologic, cell_therapy, gene_therapy, other
+modalities = ["small_molecule"]
+
+# Budget for one project, rubles (from / to)
+budget_rub_min = 50000000
+budget_rub_max = 500000000
+
+# Preferred options: develop, license, manufacture
+preferred_options = ["license", "manufacture"]
+
+# Therapeutic areas of interest
+therapeutic_areas = ["онкология", "неврология"]
+
+notes = "Пример: нет собственной клинической команды; клинические исследования - через контрактную организацию."

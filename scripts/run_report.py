@@ -40,6 +40,7 @@ def main() -> int:
     out = [f"# Run report {run_id}", ""]
     out += [f"- Target: {spec['target']} · period {spec['period_from']} — {spec['period_to']} · countries {', '.join(spec['countries'])}",
             f"- Profile: **{spec.get('profile')}** · harness {spec.get('harness')} · models {spec.get('models')}",
+            f"- Company profile: {'set' if spec.get('company_profile') else 'not set'}",
             f"- Current step: **{current}** · tool calls logged: {len(calls)} "
             f"(rejected or failed: {sum(1 for c in calls if not c['ok'])})"]
     if run.get("stopped_reason"):
@@ -116,6 +117,9 @@ def main() -> int:
             for k, v in sorted(by_registry.items(), key=lambda kv: -kv[1][0])] or ["| — | none | 0 | 0 |"]
     unused = [s.id for s in registry if s.id not in by_registry]
     out.append(f"\nRegistry sources not reached in this run: {', '.join(unused) or 'none'}")
+    skipped = Counter(f"{e['registry_id']} ({e['reason']})" for e in log if e["event"] == "source_skipped")
+    out.append("Sources skipped (need the browser backend): "
+               + (", ".join(f"{k} × {v}" for k, v in skipped.most_common()) or "none"))
 
     targets = records("target")
     out += ["", "## Search output", "", f"- Records: {len(targets)}; sources cached: "
@@ -125,6 +129,11 @@ def main() -> int:
     if clusters:
         merged = [c for c in clusters if len(c["member_record_ids"]) > 1]
         out += [f"- Dedup: {len(targets)} records → {len(clusters)} candidates ({len(merged)} merged clusters)"]
+        decided = ([e for e in log if e["event"] == "link_decisions"] or [{"decisions": []}])[-1]["decisions"]
+        proposals = sum(e["count"] for e in log if e["event"] == "link_proposals")
+        if proposals:
+            out += [f"- Link proposals: {proposals}; accepted {sum(1 for d in decided if d['accepted'])}, "
+                    f"rejected {sum(1 for d in decided if not d['accepted'])} (last submission)"]
 
     if pinned := [t for t in targets if t.get("pinned")]:
         out += [f"- Pinned-candidate records: {len(pinned)} ({', '.join(sorted({t['drug_name'] for t in pinned}))})"]

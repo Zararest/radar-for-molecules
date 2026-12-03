@@ -155,8 +155,14 @@ def render_release(spec: dict, run_id: str, artifact: dict) -> str:
         f"- Страны: {', '.join(COUNTRY_RU.get(c, c) for c in spec['countries'])}",
         f"- Комментарии: {spec.get('comments') or '—'}",
         f"- Обязательные кандидаты: {', '.join(spec.get('pinned_candidates') or []) or '—'}",
+        f"- Профиль компании: {'задан' if spec.get('company_profile') else 'не задан'}",
         "",
     ]
+    incomplete = [i for i in artifact["items"] if (i["verdict"] or {}).get("status") == "incomplete"]
+    if len(incomplete) * 2 > len(artifact["items"]):
+        lines += [f"> **Внимание: досье {len(incomplete)} из {len(artifact['items'])} кандидатов неполные.** "
+                  "Выводы по ним предварительные: прежде чем принимать решение, восполните пробелы, перечисленные "
+                  "у каждого кандидата в строке «Полнота».", ""]
     lines += _context_lines(artifact.get("context"))
     if artifact.get("context_sources"):
         lines += ["Источники контекста:", ""]
@@ -171,6 +177,10 @@ def render_release(spec: dict, run_id: str, artifact: dict) -> str:
         lines += [
             f"## {sel['rank']}. {cand['canonical_name']} ({cand['unique_id']})",
             "",
+        ]
+        if ver.get("status") == "incomplete":
+            lines += [f"> **Досье неполное.** Не хватает: {'; '.join(ver.get('missing', [])) or '—'}", ""]
+        lines += [
             f"- Другие названия: {', '.join(cand['aliases']) or '—'}",
             f"- Показания: {'; '.join(sorted({r['indication'] for r in recs}))}",
             f"- Фазы: {', '.join(PHASE_RU.get(p, p) for p in phases)}; "
@@ -190,6 +200,8 @@ def render_release(spec: dict, run_id: str, artifact: dict) -> str:
         ]
         if sel.get("accept_incomplete_reason"):
             lines.append(f"- Почему выбран, несмотря на неполное досье: {sel['accept_incomplete_reason']}")
+        if sel.get("rank_over_complete_reason"):
+            lines.append(f"- Почему стоит выше кандидатов с полным досье: {sel['rank_over_complete_reason']}")
         nov = est.get("novelty") or {}
         lines += [
             f"- Новизна: {NOVELTY_RU.get(nov.get('novelty_class'), '—')}; класс: {nov.get('candidate_class', '—')}; "

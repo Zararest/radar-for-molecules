@@ -275,6 +275,42 @@ Every `domain/pharma/*.md` step file has the same sections in the same order: Ц
 
 Instructions, skills, code and docs are self-contained. A test fails if a tracked file contains a word from a short blocklist.
 
+## D38. Task size budget: brief in get_task, the rest in get_reference
+
+`get_task` returns the step brief (Цель, Вход и выход, Порядок работы, Правила, Знания специалистов of `common.md` and the step file), `input`, `allowed_tools` and `reference`: the list of parts an agent fetches with `get_reference(task_id, part)` when the brief says so: `glossary`, `sources` (the step's «Источники» section and the registry entries with their notes), `fields`, `schema` (estimate: `schema:<section>`, `schema:market`), `server_checks`, `explanations`, and for estimate and verify `context` (the full market context, no longer repeated in every `get_item`). The verifier's `get_item` shows the candidate's records in short form. The Russian style table moved to `common.md` «Пояснения». Budget: every `get_task`, `get_reference` and `get_item` answer ≤ 25 000 characters as the MCP server serializes it (`TASK_SIZE_BUDGET`); `tests/test_task_size.py` measures every step on a 6-candidate run with a market context. Supersedes the `sources` / `output_schema` fields of D32 and D34.
+
+**Why:** the estimate task had grown to about 54 000 characters; a harness saves a large tool result to a file, which small models could not read in run 1.
+
+## D39. Procurement and patent tools
+
+- `procurement_search(task_id, query)` (context, estimate): zakupki.gov.ru search results (server-rendered): total found and the newest 50 purchases with law, method, number, status, subject, customer, initial price, dates and link; the page is cached as a source. The initial price is the whole purchase, not a pack.
+- `patent_read(task_id, number)` (estimate): the Rospatent register page (new.fips.ru, windows-1251): title, status, fee, holders, authors, application, term start, publication, extension if stated; `term_end_estimate` = term start + 20 years when no extension is stated (a computed value: an assumption in the dossier). The page text is cached.
+- Registry HTTP calls verify certificates against the system trust store and certifi's bundle: zakupki.gov.ru uses a national root CA that certifi lacks.
+
+## D40. Optional browser fetch
+
+Registry entries with `access = ["browser"]` (jRCT, ChiCTR, CDE, NMPA) are fetched by `fetch_source` through a headless Chromium backend when Playwright is installed (`pip install 'radar-mcp[browser]' && playwright install chromium`); it is not part of the default install. Without it, `fetch_source` refuses those hosts with the install hint and logs `source_skipped`; `run_report.py` lists skipped sources. Other hosts never go through the browser. Tested with a fake backend.
+
+## D41. Cross-registry link proposals in dedup
+
+Search records carry `secondary_ids` (the server adds those of a cited ClinicalTrials.gov record) and `trial_title`. `create_tasks("dedup")` computes link proposals (`links.py`, stdlib only): (a) a shared registry ID, secondary ID or drug code (normalised: letters and digits, upper case); (b) records of different registries with trial titles at least 0.85 similar (difflib) and the same sponsor or event date. Proposals and their reasons are in the dedup task's input. `submit_clusters` requires `link_decisions` with one decision per proposal (`record_ids`, `accepted`, `reason`); accepted pairs must share a cluster, rejected pairs must not. Titles within one registry are not compared: a registry has one record per trial, and one sponsor's titles often differ only by the drug.
+
+## D42. Final ranking rule for incomplete dossiers
+
+Complete dossiers rank above incomplete ones. An incomplete dossier above a complete one needs `accept_incomplete_reason` and `rank_over_complete_reason`. The release marks each incomplete item at its top («Досье неполное» with what is missing) and starts with a warning paragraph when more than half of the released dossiers are incomplete.
+
+## D43. Company profile
+
+An optional `company_profile.toml` at the project root (git-ignored; `company_profile.example.toml` shows the fields: capabilities, modalities, budget range, preferred options, therapeutic areas, notes) is validated and frozen into the run spec by `start_run`. Estimate tasks get it in `input.company_profile`, the final step in `get_final_candidates`. Without it they get «профиль компании не задан», and the estimate instructions require a data gap for it (instruction, not a server check).
+
+## D44. Main-agent skill per harness
+
+The skill's neutral text is `adapters/skills/radar.md`; the adapter writers generate it per harness with a section «Как запускать субагентов» built from `radar.toml`: Claude Code (`.claude/skills/radar/SKILL.md`, committed): the `Agent` tool with `spawn.agent`, `spawn.model`, `spawn.effort`; Codex (`.codex/skills/radar/SKILL.md`, generated on demand with the agent files): start the named custom agent and never pass a model in the text. `gen_adapters.py --check` covers the skill.
+
+## D45. A smoke run per harness before other profiles
+
+`[require_smoke]` in `radar.toml` (default true for any harness except `claude`): `start_run` refuses a non-`smoke` profile on a harness until a `smoke` run on it has reached the estimate step (recorded per harness in the `harness_smoke` table).
+
 ---
 
 ## Open questions

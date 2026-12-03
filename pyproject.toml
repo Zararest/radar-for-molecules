@@ -12,10 +12,13 @@ dependencies = [
     "pydantic>=2.7",
     "beautifulsoup4>=4.12",
     "pypdf>=5",
+    "certifi",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Optional fetch backend for sites that block plain HTTP (registry access "browser"); then: playwright install chromium
+browser = ["playwright>=1.45"]
 
 [project.scripts]
 radar-mcp = "radar_mcp.server:main"

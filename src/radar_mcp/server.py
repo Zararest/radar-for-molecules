@@ -16,7 +16,7 @@ from . import adapters
 from .config import load_config
 from .engine import NOT_COUNTED_TOOLS, GateError, Radar
 from .schemas import (
-    ClusterIn, EstimateSection, MarketContextIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn,
+    ClusterIn, EstimateSection, LinkDecision, MarketContextIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn,
     VerdictIn,
 )
 
@@ -131,16 +131,26 @@ def get_final_candidates() -> dict:
 
 @tool
 def submit_release(items: list[ReleaseItem]) -> dict:
-    """[main worker, final step] Submit the selected candidates (1-5, ranked) with a rationale for each."""
+    """[main worker, final step] Submit the selected candidates (1-5, ranked) with a rationale for each.
+    An incomplete dossier needs accept_incomplete_reason; ranked above a complete one, also rank_over_complete_reason."""
     return radar.submit_release(items)
 
 
 # ----------------------------------------------------------------- subagents
 @tool
 def get_task(task_id: str, agent_model: str) -> dict:
-    """[subagent] Get your task: instructions (brief, with the glossary), input data, the data sources for your
-    step and country (sources), exact output schema and allowed tools. Call this first. agent_model = the name or ID of the model you run on, as you know it."""
+    """[subagent] Get your task: the step brief (procedure and rules), input data, allowed tools and the list of
+    reference parts (glossary, sources, fields, schema, server checks, ...). Call this first. agent_model = the name
+    or ID of the model you run on, as you know it."""
     return radar.get_task(task_id, agent_model)
+
+
+@tool
+def get_reference(task_id: str, part: str) -> dict:
+    """[subagent] One reference part of your task, listed in get_task's `reference`: glossary, sources, fields,
+    schema (estimate: schema:cohort, schema:evidence, schema:competition, schema:product, schema:decision,
+    schema:market), server_checks, explanations, context (estimate: the full market context)."""
+    return radar.get_reference(task_id, part)
 
 
 @tool
@@ -214,9 +224,26 @@ def grls_card(task_id: str, url: str) -> dict:
 
 
 @tool
+def procurement_search(task_id: str, query: str) -> dict:
+    """[context, estimate] Search Russian public procurement (zakupki.gov.ru, 44-ФЗ and 223-ФЗ) by INN or trade name.
+    Returns the number of purchases found and the newest (at most 50): law, method, number, status, subject,
+    customer, initial price of the purchase, posted/updated/deadline dates, link. The results page is cached."""
+    return radar.procurement_search(task_id, query)
+
+
+@tool
+def patent_read(task_id: str, number: str) -> dict:
+    """[estimate] Read a Russian patent from the Rospatent register (new.fips.ru) by number (e.g. 2611400):
+    title, status, fee, holders, authors, application and term start dates, publication, extension if any,
+    term_end_estimate (start + 20 years, computed), abstract. The full text is cached as a source."""
+    return radar.patent_read(task_id, number)
+
+
+@tool
 def fetch_source(task_id: str, url: str) -> dict:
     """Download a web page or PDF into the server's source cache and get its source_id.
-    PDF text keeps page markers '[стр. N]'. Only cached sources can be cited."""
+    PDF text keeps page markers '[стр. N]'. Only cached sources can be cited. Sites whose registry access is
+    'browser' are fetched with the optional browser backend; without it the call is refused."""
     return radar.fetch_source(url)
 
 
@@ -246,10 +273,12 @@ def get_records(task_id: str, record_ids: list[str]) -> dict:
 
 
 @tool
-def submit_clusters(task_id: str, clusters: list[ClusterIn]) -> dict:
+def submit_clusters(task_id: str, clusters: list[ClusterIn], link_decisions: list[LinkDecision] | None = None) -> dict:
     """[dedup] Submit the grouping of ALL target records: every record in exactly one cluster.
-    A cluster with several records = one candidate. Resubmitting replaces the previous grouping."""
-    return radar.submit_clusters(task_id, clusters)
+    A cluster with several records = one candidate. link_decisions: one decision per link proposal of get_task
+    ({record_ids, accepted, reason}); accepted proposals must be in one cluster, rejected ones in different clusters.
+    Resubmitting replaces the previous grouping."""
+    return radar.submit_clusters(task_id, clusters, link_decisions)
 
 
 @tool
@@ -276,8 +305,7 @@ def submit_market(task_id: str, unique_id: str, inputs: MarketInputs,
 
 @tool
 def submit_estimate_section(task_id: str, unique_id: str, section: EstimateSection, data: dict) -> dict:
-    """[estimate] Save one section of a candidate's estimate. `data` follows output_schema.sections[section]
-    from get_task. Sections: cohort (cohort, regimen, guideline_ref), evidence (clinical_evidence, comparability,
+    """[estimate] Save one section of a candidate's estimate. `data` follows get_reference(task_id, "schema:<section>"). Sections: cohort (cohort, regimen, guideline_ref), evidence (clinical_evidence, comparability,
     development_history, evidence), competition (competitors, russia_alternatives), product (sponsor_russia,
     sponsor_portfolio_russia, novelty, reimbursement, russian_trials, patents_rights, launch_year), decision
     (recommendation, main_reason, main_risk, revisit_condition, data_gaps, reasoning, handoff).

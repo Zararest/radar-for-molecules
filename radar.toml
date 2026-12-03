@@ -31,6 +31,12 @@ small = "gpt-6-luna"
 medium = "gpt-6.2-sol"
 large = "gpt-6.2-astra"
 
+# Non-smoke profiles are refused on a harness until one `smoke` run on it has reached the estimate step.
+# Unlisted harnesses require it; claude is the reference harness and does not.
+[require_smoke]
+claude = false
+codex = true
+
 # ---------------------------------------------------------------- profiles
 
 [profiles.smoke]

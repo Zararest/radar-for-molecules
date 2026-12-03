@@ -44,6 +44,12 @@ class Config(BaseModel):
     default_harness: str
     harness: dict[str, dict[Tier, str]]
     profiles: dict[str, Profile]
+    # Harness -> whether non-smoke profiles need one smoke run on that harness first (A4). Unlisted harnesses:
+    # true, except the reference harness claude.
+    require_smoke: dict[str, bool] = Field(default_factory=dict)
+
+    def requires_smoke(self, harness: str) -> bool:
+        return self.require_smoke.get(harness, harness != "claude")
 
     def resolve(self, profile: str | None, harness: str | None) -> tuple[str, Profile, str, dict[str, str]]:
         name = profile or self.default_profile

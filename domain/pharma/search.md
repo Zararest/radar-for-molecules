@@ -12,8 +12,8 @@
 | Вход | Срез: страна или `GLOBAL`, период, фокус, подсказки по реестрам; у среза обязательных кандидатов `pinned: true` и `pinned_candidates` | `input.slice` |
 | Вход | Уже отправленные записи этой задачи | `input.already_submitted` |
 | Вход | Лимит записей | `max_records` |
-| Вход | Источники для страны среза | `sources` |
-| Выход | Одна запись на событие | `add_target_record(task_id, record)` по `output_schema` |
+| Вход | Источники для страны среза | `get_reference(task_id, "sources")` |
+| Выход | Одна запись на событие | `add_target_record(task_id, record)` по схеме (`get_reference(task_id, "schema")`) |
 | Выход | Итог задачи | `complete_task(task_id, summary)` |
 
 ## Порядок работы
@@ -123,6 +123,8 @@
 | `publication_date` | Дата публикации источника, если отличается от даты события | Источник | `null` |
 | `country`, `country_note` | Страна среза; в срезе GLOBAL - `null` с объяснением | Срез, список центров | — |
 | `registry`, `registry_id` | Реестр и номер записи (для ClinicalTrials.gov - NCT и 8 цифр) | Реестр | `registry_id: null` |
+| `secondary_ids` | Номера того же исследования в других реестрах (jRCT, ChiCTR, EudraCT, коды спонсора) | Запись реестра (у ClinicalTrials.gov сервер добавит их сам) | `[]` |
+| `trial_title` | Название исследования как в реестре (на языке реестра) - по нему находят одно исследование в разных реестрах | Реестр | `null` |
 | `summary` | Что это за кандидат: механизм, форма, кто разрабатывает, что исследуют | Источники | — (обязательно) |
 | `results` | Результаты, если опубликованы | Реестр, публикация | `null` |
 | `line_of_therapy`, `biomarkers`, `comparator`, `study_design`, `enrollment`, `primary_endpoints`, `trial_status` | Всё, что есть в источнике: их читают оценщики, чтобы не искать заново | Реестр | `null` |

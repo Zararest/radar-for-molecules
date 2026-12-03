@@ -4,24 +4,27 @@ from __future__ import annotations
 
 import math
 import re
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import adapters, language, market, registries, source_registry, sources
+from . import adapters, language, links, market, registries, source_registry, sources
 from .config import AGENT_STEPS, Config, spawn_spec
 from .report import render_release
 from .schemas import (
-    ESTIMATE_SECTIONS, EVENT_DATE_KINDS, STEPS, ClusterIn, EstimateIn, Evidence, MarketContextIn, MarketInputs,
-    PopulationInput, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn,
+    ESTIMATE_SECTIONS, EVENT_DATE_KINDS, STEPS, ClusterIn, CompanyProfile, EstimateIn, Evidence, LinkDecision,
+    MarketContextIn, MarketInputs, PopulationInput, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn,
 )
 from .store import ARTIFACT_NAMES, GateError, Store
 
 DEDUP_VIEW_FIELDS = [
     "record_id", "drug_name", "drug_codes", "sponsor", "modality", "indication", "phase",
-    "event_type", "event_date", "country", "registry", "registry_id", "pinned",
+    "event_type", "event_date", "country", "registry", "registry_id", "secondary_ids", "trial_title", "pinned",
 ]
+VERIFY_RECORD_FIELDS = ["record_id", "drug_name", "drug_codes", "sponsor", "indication", "population", "phase",
+                        "event_type", "event_date", "date_kind", "country", "registry", "registry_id"]
 OUTPUT_SCHEMAS = {
     "search": TargetRecordIn,
     "dedup": ClusterIn,
@@ -30,20 +33,42 @@ OUTPUT_SCHEMAS = {
 }
 # Research calls are counted per task for the run report. Nothing is limited (D17): run 1 showed that
 # hard call limits blocked agents from handing in their work.
-NOT_COUNTED_TOOLS = {"get_task", "get_item", "complete_task", "add_target_record", "submit_clusters",
+NOT_COUNTED_TOOLS = {"get_task", "get_reference", "get_item", "complete_task", "add_target_record", "submit_clusters",
                      "submit_context", "submit_market", "submit_estimate_section", "submit_estimate",
                      "submit_verdict"}
 STEP_TOOLS = {
-    "search": ["ctgov_search", "pubs_search", "fetch_source", "read_source", "find_in_source", "add_target_record",
-               "complete_task"],
-    "dedup": ["get_records", "submit_clusters", "complete_task"],
-    "context": ["clinrec_search", "clinrec_read", "price_limits", "grls_search", "grls_card", "pubs_search",
-                "fetch_source", "read_source", "find_in_source", "submit_context", "complete_task"],
-    "estimate": ["get_item", "read_source", "find_in_source", "fetch_source", "ctgov_search", "clinrec_search",
-                 "clinrec_read", "price_limits", "grls_search", "grls_card", "pubs_search", "submit_market",
-                 "submit_estimate_section", "submit_estimate", "complete_task"],
-    "verify": ["get_item", "read_source", "find_in_source", "submit_verdict", "complete_task"],
+    "search": ["get_reference", "ctgov_search", "pubs_search", "fetch_source", "read_source", "find_in_source",
+               "add_target_record", "complete_task"],
+    "dedup": ["get_reference", "get_records", "submit_clusters", "complete_task"],
+    "context": ["get_reference", "clinrec_search", "clinrec_read", "price_limits", "grls_search", "grls_card",
+                "procurement_search", "pubs_search", "fetch_source", "read_source", "find_in_source", "submit_context",
+                "complete_task"],
+    "estimate": ["get_reference", "get_item", "read_source", "find_in_source", "fetch_source", "ctgov_search",
+                 "clinrec_search", "clinrec_read", "price_limits", "grls_search", "grls_card", "procurement_search",
+                 "patent_read", "pubs_search", "submit_market", "submit_estimate_section", "submit_estimate",
+                 "complete_task"],
+    "verify": ["get_reference", "get_item", "read_source", "find_in_source", "submit_verdict", "complete_task"],
 }
+# Size budget of every get_task / get_reference / get_item answer (D38): run 1 showed that a harness saves a large
+# tool result to a file, which small models can't read. A test measures every step on a 6-candidate fixture run.
+TASK_SIZE_BUDGET = 25_000
+# Sections of the instruction files that stay in the brief of get_task; the rest is fetched with get_reference.
+BRIEF_SECTIONS = ("Цель", "Вход и выход", "Порядок работы", "Правила", "Знания специалистов")
+REFERENCE_SECTIONS = {"fields": "Поля", "server_checks": "Что проверяет сервер", "explanations": "Пояснения"}
+REFERENCE_PARTS = {
+    "glossary": "Глоссарий: английский термин → русский термин и сокращение. Перед тем как писать текст",
+    "sources": "Источники шага: что из какого источника брать, реестр источников (доступ, статус, пояснения). "
+               "Перед поиском",
+    "fields": "Таблица полей: что писать, откуда, что делать без данных. Перед заполнением результата",
+    "schema": "Точный формат результата (JSON-схема). Перед первой отправкой",
+    "server_checks": "Что проверяет сервер и что делать при отказе. Когда сервер отклонил отправку",
+    "explanations": "Пояснения шага (словарь, как считается рынок). Если правило непонятно",
+    "context": "Полный контекст рынка: воронка с источниками, рекомендованная терапия по линиям, стандарт "
+               "лечения с ценами, возмещение. Оценка: перед входами рынка и конкурентами; проверка: при сверке "
+               "узлов воронки",
+}
+COMPANY_PROFILE_FILE = "company_profile.toml"
+NO_COMPANY_PROFILE = "профиль компании не задан"
 # A market with one of these at 0 (base) is not estimated: allowed only with market_not_estimated_reason (B6).
 MARKET_ZERO_FIELDS = ("new_patients_per_year", "price_rub", "packs_per_month")
 # Records of the search slice that holds the run's pinned candidates (B4).
@@ -73,8 +98,13 @@ def _in_period(date: str, start: str, end: str) -> bool:
 
 
 class Radar:
-    def __init__(self, runs_dir: Path, domain_root: Path, config: Config, project_root: Path | None = None):
+    def __init__(self, runs_dir: Path, domain_root: Path, config: Config, project_root: Path | None = None,
+                 company_profile: Path | None = None, browser=None):
         self.store = Store(runs_dir)
+        # Optional company data (D9); default: company_profile.toml at the project root.
+        self.company_profile_path = company_profile or (project_root / COMPANY_PROFILE_FILE if project_root else None)
+        # Fetch function for registry entries with access "browser" (C4); None = the browser backend isn't installed.
+        self.browser = browser if browser is not None else sources.browser_backend()
         self.domain_root = domain_root
         self._domain_cache: dict[tuple[str, str], object] = {}
         self.config = config
@@ -183,14 +213,46 @@ class Radar:
                                        [s.name for s in self._registry(run_id)])
         return language.lint(texts, allowed, self._glossary(run_id))
 
+    def _instruction(self, run_id: str, name: str) -> tuple[str, dict[str, str]]:
+        """(title line, {section heading: body}) of an instruction file of the run's domain."""
+        path = self.domain_root / self._domain(run_id) / name
+        if not path.exists():
+            return "", {}
+        parts = re.split(r"^## (.+)$", path.read_text(encoding="utf-8"), flags=re.M)
+        return parts[0].strip(), {parts[i].strip(): parts[i + 1].strip() for i in range(1, len(parts), 2)}
+
     def _brief(self, run_id: str, step: str) -> str:
-        folder = self.domain_root / self._domain(run_id)
-        parts = []
-        for name in ("common.md", f"{step}.md", "glossary.md"):
-            path = folder / name
-            if path.exists():
-                parts.append(path.read_text(encoding="utf-8"))
-        return "\n\n---\n\n".join(parts)
+        """The step brief: the essential sections of common.md and the step file. Field tables, server checks,
+        explanations, sources and the glossary come from get_reference (D38)."""
+        out = []
+        for name in ("common.md", f"{step}.md"):
+            title, secs = self._instruction(run_id, name)
+            if not title and not secs:
+                continue
+            body = [title] if title else []
+            body += [f"## {h}\n{secs[h]}" for h in BRIEF_SECTIONS if h in secs]
+            out.append("\n\n".join(body))
+        return "\n\n---\n\n".join(out)
+
+    def _reference_sections(self, run_id: str, step: str, heading: str) -> str:
+        texts = []
+        for name in ("common.md", f"{step}.md"):
+            title, secs = self._instruction(run_id, name)
+            if secs.get(heading):
+                texts.append(f"# {title.lstrip('# ')}: {heading}\n\n{secs[heading]}")
+        return "\n\n---\n\n".join(texts) or "Нет."
+
+    def _reference_parts(self, step: str) -> dict[str, str]:
+        """Reference parts available to a step, with when to fetch them."""
+        parts = dict(REFERENCE_PARTS)
+        if step not in ("estimate", "verify"):
+            parts.pop("context")
+        if step == "estimate":
+            parts.pop("schema")
+            for name in ESTIMATE_SECTIONS:
+                parts[f"schema:{name}"] = f"Формат раздела оценки «{name}». Перед отправкой этого раздела"
+            parts["schema:market"] = "Формат входов рынка (submit_market). Перед submit_market"
+        return parts
 
     def _targets(self, run_id: str) -> list[dict]:
         return self.store.records(run_id, "target")
@@ -219,7 +281,7 @@ class Radar:
         g = ctx["guideline"]
         return {"disease": ctx["disease"],
                 "funnel": [{k: n.get(k) for k in ("node_id", "label", "value", "kind", "parent_id", "info_date",
-                                                  "is_assumption")} for n in ctx["funnel"]],
+                                                  "is_assumption") if n.get(k) is not None} for n in ctx["funnel"]],
                 "guideline": {k: g.get(k) for k in ("found", "clinrec_id", "title", "version", "date", "source_id")},
                 "reimbursement": ctx["reimbursement"]}
 
@@ -234,6 +296,11 @@ class Radar:
         if profile.search.max_agents < len(spec.countries):
             raise GateError(f"Profile '{pname}' allows {profile.search.max_agents} search agents, "
                             f"but the run covers {len(spec.countries)} countries (one slice per country at least).")
+        if pname != "smoke" and self.config.requires_smoke(hname) and not self.store.smoke_passed(hname):
+            raise GateError(f"Harness '{hname}' has no smoke run yet: run profile 'smoke' on it first (it must reach "
+                            f"the estimate step), then profile '{pname}'. This checks cheaply that subagents start "
+                            "on the right models.")
+        company = self._load_company_profile()
         refused = self._adapter_preflight(hname, pname)
         if refused:
             return refused
@@ -247,6 +314,7 @@ class Radar:
             "guard": {"on_model_mismatch": profile.on_model_mismatch,
                       "max_research_calls_per_task": profile.max_research_calls_per_task,
                       "max_run_minutes": profile.max_run_minutes},
+            "company_profile": company,
         }
         run_id = self.store.create_run(data)
         self.store.log(run_id, {"event": "step_completed", "step": "intake", "decision": "Run spec validated",
@@ -260,7 +328,24 @@ class Radar:
                 "search_limits": {"max_agents": search.max_agents,
                                   "max_records_per_agent": search.max_records_per_agent},
                 "pinned_candidates": spec.pinned_candidates,
+                "company_profile": "frozen into the run spec" if company else f"not set ({COMPANY_PROFILE_FILE} "
+                                   "is absent): estimates will list it as a data gap",
                 "guard": data["guard"], "warnings": warnings, "next": nxt}
+
+    def _load_company_profile(self) -> dict | None:
+        """The company profile file, validated, or None if there is none."""
+        path = self.company_profile_path
+        if not path or not path.exists():
+            return None
+        try:
+            with path.open("rb") as f:
+                return CompanyProfile.model_validate(tomllib.load(f)).model_dump()
+        except (tomllib.TOMLDecodeError, ValidationError) as e:
+            raise GateError(f"{path.name} is not valid: {e}. Fix it (see company_profile.example.toml) or remove it.") \
+                from e
+
+    def _company_view(self, run_id: str) -> dict | str:
+        return self.store.spec(run_id).get("company_profile") or NO_COMPANY_PROFILE
 
     def _adapter_preflight(self, harness: str, profile: str) -> dict | None:
         """Check the harness's subagent files before a run starts. None = current, else the refusal to return.
@@ -294,10 +379,11 @@ class Radar:
         if not written:
             return {"harness": harness, "written": [], "restart_required": False,
                     "message": f"Adapters for {harness} are current."}
-        folder = str(written[0].path.parent)
+        folders = ", ".join(sorted({str(f.path.parent) for f in written}))
         return {"harness": harness, "written": paths, "restart_required": True,
-                "message": f"Adapters for {harness} were generated in {folder}; restart the session so the harness "
-                           "loads them, then start the run again."}
+                "message": f"Adapters for {harness} (subagent files and the main-agent skill radar) were generated in "
+                           f"{folders}; restart the session so the harness loads them, then start the run again "
+                           "with the radar skill."}
 
     def list_profiles(self) -> dict:
         out = {}
@@ -363,7 +449,11 @@ class Radar:
                     "period_from": None, "period_to": None, "sources_hint": [],
                     "max_records": max(len(pinned), limits["max_records_per_agent"] or 5)}))
                 warnings.append(f"Added the pinned-candidates slice {created[-1]} (extra to max_agents).")
-        elif step in ("dedup", "context"):
+        elif step == "dedup":  # the script pre-step: cross-registry link proposals (D5)
+            proposals = links.proposals(self._targets(run_id))
+            created.append(self.store.add_task(run_id, step, {"link_proposals": proposals}))
+            self.store.log(run_id, {"event": "link_proposals", "count": len(proposals), "proposals": proposals})
+        elif step == "context":
             created.append(self.store.add_task(run_id, step, {}))
         else:  # estimate / verify: split candidates over at most max_agents tasks
             if step == "estimate":
@@ -398,6 +488,10 @@ class Radar:
             md = render_release(self.store.spec(run_id), run_id, artifact)
             self.store.write_artifact(run_id, "release.md", md)
         nxt = self.store.complete_step(run_id, step, decision, report)
+        spec = self.store.spec(run_id)
+        if nxt == "estimate" and spec["profile"] == "smoke" and not self.store.smoke_passed(spec["harness"]):
+            self.store.record_smoke(spec["harness"], run_id)  # A4: other profiles are now allowed on this harness
+            self.store.log(run_id, {"event": "smoke_passed", "harness": spec["harness"]})
         self.store.log(run_id, {"event": "step_completed", "step": step, "decision": decision,
                                 "artifact": str(path), "counts": report["counts"]})
         return {"passed": True, "step": step, "artifact": str(path), "counts": report["counts"], "next_step": nxt}
@@ -474,7 +568,11 @@ class Radar:
             data = {"run_target": spec["target"], "slice": payload,
                     "already_submitted": [{"record_id": t["record_id"], "drug_name": t["drug_name"]} for t in mine]}
         elif step == "dedup":
-            data = {"records": [{k: t.get(k) for k in DEDUP_VIEW_FIELDS} for t in self._targets(run_id)]}
+            data = {"records": [{k: t.get(k) for k in DEDUP_VIEW_FIELDS if t.get(k) not in (None, [], False)}
+                                for t in self._targets(run_id)],
+                    "link_proposals": payload.get("link_proposals", []),
+                    "note": "Decide every link proposal in submit_clusters(link_decisions=[{record_ids, accepted, "
+                            "reason}]): accepted = the records are in one cluster, rejected = in different clusters."}
         elif step == "context":
             targets = {t["record_id"]: t for t in self._targets(run_id)}
             data = {"run_target": spec["target"],
@@ -495,6 +593,7 @@ class Radar:
                     "next": "Call get_item(task_id, unique_id) for each item, one at a time."}
             if step == "estimate":
                 data["market_context"] = self._context_view(run_id)
+                data["company_profile"] = self._company_view(run_id)
         else:
             raise GateError(f"Step '{step}' has no agent tasks.")
         out = {"task_id": task_id, "step": step}
@@ -502,15 +601,40 @@ class Radar:
             out["warnings"] = warnings
         if step == "search":
             out["max_records"] = payload["max_records"]
-        if step == "estimate":  # one schema per section (submit_estimate_section); submit_market has its own
-            schema = {name: _schema(m) for name, m in ESTIMATE_SECTIONS.items()}
-        else:
-            schema = _schema(OUTPUT_SCHEMAS[step])
         return out | {
-            "brief": self._brief(run_id, step), "input": data,
-            "sources": source_registry.for_task(self._registry(run_id), step, payload.get("country")),
-            "output_schema": schema, "allowed_tools": STEP_TOOLS[step],
+            "brief": self._brief(run_id, step), "input": data, "allowed_tools": STEP_TOOLS[step],
+            "reference": self._reference_parts(step),
+            "reference_note": "get_reference(task_id, part) returns one part. Fetch each part when the brief says so.",
         }
+
+    def get_reference(self, task_id: str, part: str) -> dict:
+        """One reference part of a task (D38): kept out of get_task so that no answer grows too large."""
+        run_id = self._run()
+        task = self.store.task(run_id, task_id)
+        step = task["step"]
+        self.store.require_step(run_id, step)
+        parts = self._reference_parts(step)
+        if part not in parts:
+            raise GateError(f"Unknown reference part '{part}' for step '{step}'. Parts: {sorted(parts)}.")
+        if part == "glossary":
+            path = self.domain_root / self._domain(run_id) / "glossary.md"
+            content = path.read_text(encoding="utf-8") if path.exists() else "Нет."
+        elif part == "sources":
+            content = {"how_to_use": self._reference_sections(run_id, step, "Источники"),
+                       "registry": source_registry.for_task(self._registry(run_id), step,
+                                                            task["payload"].get("country"), notes=True)}
+        elif part in REFERENCE_SECTIONS:
+            content = self._reference_sections(run_id, step, REFERENCE_SECTIONS[part])
+        elif part == "schema":
+            content = _schema(OUTPUT_SCHEMAS[step])
+        elif part == "schema:market":
+            content = _schema(MarketInputs)
+        elif part.startswith("schema:"):
+            content = _schema(ESTIMATE_SECTIONS[part.split(":", 1)[1]])
+        else:  # context
+            ctx = self._context(run_id)
+            content = {k: v for k, v in ctx.items() if k not in ("record_id", "task_id")} if ctx else None
+        return {"task_id": task_id, "part": part, "content": content}
 
     def _model_check(self, run_id: str, spec: dict, task_id: str, step: str, agent_model: str) -> list[str]:
         """Compare the agent's self-reported model with the model mapped for its step's tier (A3).
@@ -548,20 +672,23 @@ class Radar:
             raise GateError(f"{unique_id} is not an item of task {task_id}.")
         candidate = self._candidate_view(run_id, unique_id)
         if step == "estimate":
-            context = self._context(run_id)
             return {"candidate": candidate, "sources_from_search": self._source_titles(run_id, candidate),
-                    "market_context": {k: v for k, v in context.items() if k not in ("record_id", "task_id")}
-                    if context else None,
+                    "market_context": "full context: get_reference(task_id, 'context'); compact view in get_task",
                     "estimate_sections_saved": sorted(self._sections(run_id, unique_id)),
                     "market_saved": unique_id in self._by_unique(run_id, "market"),
                     "estimate_assembled": unique_id in self._by_unique(run_id, "estimate")}
         estimate = self._by_unique(run_id, "estimate")[unique_id]
-        view = {k: v for k, v in estimate.items() if k != "reasoning"}  # isolation: no author reasoning
-        view["market"] = market.summary(estimate["market"])
+        view = {k: v for k, v in estimate.items() if k not in ("reasoning", "record_id", "task_id", "created_at")}
+        view["market"] = market.summary(estimate["market"])  # isolation: no author reasoning
+        # Records in short form (D38 size budget): the verifier checks the dossier; the records' quotes are
+        # re-checked by the automatic checks, their sources can be read with read_source.
+        records = [{k: r.get(k) for k in VERIFY_RECORD_FIELDS if r.get(k) not in (None, [])}
+                   | {"evidence_source_ids": sorted({ev["source_id"] for ev in r["evidence"]})}
+                   for r in candidate["records"]]
         return {
             "estimate": view,
-            "candidate": candidate,
-            "market_context": self._context_view(run_id),
+            "candidate": {k: v for k, v in candidate.items() if k != "records"} | {"records": records},
+            "market_context": "compact view and sources: get_reference(task_id, 'context')",
             "automatic_checks": self.completeness_checks(run_id, estimate, candidate),
         }
 
@@ -767,13 +894,45 @@ class Radar:
                 "note": "Europe PMC search syntax works (e.g. \"drug name\" AND phase 3). Full abstracts are in the "
                         "cached sources."}
 
+    def procurement_search(self, task_id: str, query: str) -> dict:
+        run_id = self._run()
+        self._task_with_tool(run_id, task_id, "procurement_search")
+        url, total, rows = registries.procurement_search(query)
+        sid = self.store.add_source(run_id, url, f"Госзакупки, поиск: {query}", "procurement",
+                                    registries.render_procurement(query, total, rows))
+        return {"source_id": sid, "total_found": total, "returned": len(rows), "purchases": rows,
+                "note": "Newest updates first, at most 50. initial_price is the price of the whole purchase, not of "
+                        "a pack: open a purchase with fetch_source(url) for quantities and unit prices. Quote the "
+                        "lines of the cached source."}
+
+    def patent_read(self, task_id: str, number: str) -> dict:
+        run_id = self._run()
+        self._task_with_tool(run_id, task_id, "patent_read")
+        url, patent, text = registries.patent_read(number)
+        sid = self.store.find_source_by_url(run_id, url) or self.store.add_source(
+            run_id, url, f"Патент RU {patent['number']}: {patent['title']}", "patent", text)
+        out = {"source_id": sid, **{k: v for k, v in patent.items() if k != "abstract"},
+               "abstract": patent["abstract"][:1500]}
+        out["note"] = ("term_end_estimate = start of the term + 20 years, computed by the server, not stated by the "
+                       "register: in a dossier it is an assumption. The full text (claims) is in the cached source."
+                       if "term_end_estimate" in patent else "The full text (claims) is in the cached source.")
+        return out
+
     def fetch_source(self, url: str) -> dict:
         run_id = self._run()
         existing = self.store.find_source_by_url(run_id, url)
         if existing:
             src = self.store.source(run_id, existing)
         else:
-            title, text, ctype = sources.fetch_url(url)
+            entry = source_registry.needs_browser(self._registry(run_id), url)
+            if entry and self.browser is None:
+                self.store.log(run_id, {"event": "source_skipped", "registry_id": entry.id, "url": url,
+                                        "reason": "browser backend not installed"})
+                raise GateError(f"{entry.id} ({entry.name}) blocks plain HTTP and needs the browser backend, which "
+                                f"is not installed on this server (install radar-mcp[browser]: "
+                                f"{sources.BROWSER_INSTALL}). Use another source and record the gap.")
+            fetch = self.browser if entry else sources.fetch_url
+            title, text, ctype = fetch(url)
             if len(text.strip()) < 50:
                 raise GateError("The page returned almost no text (possibly blocked or rendered by JavaScript).")
             sid = self.store.add_source(run_id, url, title, ctype, text)
@@ -834,6 +993,8 @@ class Radar:
             texts = [self.store.source(run_id, ev.source_id)["text"] for ev in record.evidence]
             if not any(sources.quote_in_text(record.registry_id, t) for t in texts):
                 errors.append(f"registry_id {record.registry_id} does not appear in any cited source.")
+            else:  # secondary IDs from the cited registry record (cross-registry links, D5)
+                record.secondary_ids = self._secondary_ids(record.registry_id, texts, record.secondary_ids)
         mine = [t for t in self._targets(run_id) if t["task_id"] == task_id]
         if len(mine) >= p["max_records"]:
             errors.append(f"This slice already has the maximum of {p['max_records']} records.")
@@ -849,6 +1010,20 @@ class Radar:
                                                        "original wording stays in the evidence quotes."}
         return out
 
+    @staticmethod
+    def _secondary_ids(registry_id: str, texts: list[str], given: list[str]) -> list[str]:
+        """The record's secondary IDs plus those of a cited ClinicalTrials.gov record of its registry_id."""
+        found = list(given)
+        for text in texts:
+            if not text.startswith(f"ClinicalTrials.gov {registry_id}"):
+                continue
+            m = re.search(r"^Secondary IDs: (.*)$", text, flags=re.M)
+            for item in (m.group(1).split(";") if m else []):
+                ident = item.split("(", 1)[0].strip()
+                if ident and links.norm_id(ident) not in {links.norm_id(x) for x in found}:
+                    found.append(ident)
+        return found
+
     def get_records(self, record_ids: list[str]) -> dict:
         run_id = self._run()
         if self.store.current_step(run_id) == "search":
@@ -858,10 +1033,12 @@ class Radar:
                 "unknown": [r for r in record_ids if r not in by_id]}
 
     # ------------------------------------------------------------------ step: dedup
-    def submit_clusters(self, task_id: str, clusters: list[ClusterIn]) -> dict:
+    def submit_clusters(self, task_id: str, clusters: list[ClusterIn],
+                        link_decisions: list[LinkDecision] | None = None) -> dict:
         run_id = self._run()
-        self._task_for_step(run_id, task_id, "dedup")
+        task = self._task_for_step(run_id, task_id, "dedup")
         issues = self._partition_issues(self._targets(run_id), [c.member_record_ids for c in clusters])
+        issues += self._link_issues(task["payload"].get("link_proposals", []), link_decisions or [], clusters)
         if issues:
             return {"accepted": False, "errors": issues}
         ids = [f"U-{i:03d}" for i in range(1, len(clusters) + 1)]
@@ -869,7 +1046,36 @@ class Radar:
                                [(uid, {"unique_id": uid, **c.model_dump()}) for uid, c in zip(ids, clusters)],
                                replace="all")
         merged = sum(1 for c in clusters if len(c.member_record_ids) > 1)
+        if link_decisions:
+            self.store.log(run_id, {"event": "link_decisions", "task_id": task_id,
+                                    "decisions": [d.model_dump() for d in link_decisions]})
         return {"accepted": True, "unique_targets": len(ids), "merged_clusters": merged}
+
+    @staticmethod
+    def _link_issues(proposals: list[dict], decisions: list[LinkDecision], clusters: list[ClusterIn]) -> list[str]:
+        """Every link proposal needs exactly one decision, and the grouping must follow it."""
+        issues = []
+        wanted = {links.decision_key(p["record_ids"]) for p in proposals}
+        given: dict[tuple, LinkDecision] = {}
+        for d in decisions:
+            key = links.decision_key(d.record_ids)
+            if key not in wanted:
+                issues.append(f"link_decisions: {list(key)} is not a link proposal of this task.")
+            elif key in given:
+                issues.append(f"link_decisions: {list(key)} is decided more than once.")
+            given[key] = d
+        issues += [f"link_decisions: no decision for the link proposal {list(k)}: accept or reject it with a reason."
+                   for k in sorted(wanted - given.keys())]
+        cluster_of = {rid: i for i, c in enumerate(clusters) for rid in c.member_record_ids}
+        for key, d in given.items():
+            if key not in wanted:
+                continue
+            together = len({cluster_of.get(r) for r in key}) == 1
+            if d.accepted and not together:
+                issues.append(f"link_decisions: {list(key)} is accepted, but the records are in different clusters.")
+            elif not d.accepted and together:
+                issues.append(f"link_decisions: {list(key)} is rejected, but the records are in one cluster.")
+        return issues
 
     # ------------------------------------------------------------------ step: context
     def _sourced_number_errors(self, run_id: str, label: str, values: list[float], sv) -> list[str]:
@@ -1173,7 +1379,7 @@ class Radar:
                 "assumption_inputs": e["market"]["assumption_inputs"], "data_gaps": len(e["data_gaps"]),
                 "verdict": v.get("status"), "verdict_missing": v.get("missing", []),
             })
-        return {"candidates": rows,
+        return {"candidates": rows, "company_profile": self._company_view(run_id),
                 "note": f"Revenue: base scenario, year {market.RANKING_YEAR} after launch (the monthly model's "
                         "uptake ramp is usually over by then)."}
 
@@ -1183,6 +1389,7 @@ class Radar:
         estimates = self._by_unique(run_id, "estimate")
         verdicts = self._by_unique(run_id, "verdict")
         errors = []
+        incomplete = {i.unique_id for i in items if verdicts.get(i.unique_id, {}).get("status") == "incomplete"}
         if not 1 <= len(items) <= 5:
             errors.append("A release has 1 to 5 candidates (3-5 when enough events exist).")
         ranks = sorted(i.rank for i in items)
@@ -1191,14 +1398,22 @@ class Radar:
         for it in items:
             if it.unique_id not in estimates:
                 errors.append(f"{it.unique_id} has no estimate.")
-            elif verdicts.get(it.unique_id, {}).get("status") == "incomplete" and not it.accept_incomplete_reason:
+            elif it.unique_id in incomplete and not it.accept_incomplete_reason:
                 errors.append(f"{it.unique_id} has an incomplete dossier: give accept_incomplete_reason "
                               "or pick another candidate.")
+            if it.unique_id in incomplete and not it.rank_over_complete_reason and any(
+                    o.rank > it.rank and o.unique_id not in incomplete and o.unique_id in estimates for o in items):
+                errors.append(f"{it.unique_id} has an incomplete dossier but ranks above a complete one: give "
+                              "rank_over_complete_reason (why it matters more) or rank complete dossiers first.")
         if errors:
             return {"accepted": False, "errors": errors}
         self.store.add_records(run_id, "release", "RL", None, [(it.unique_id, it.model_dump()) for it in items],
                                replace="all")
-        return {"accepted": True, "items": len(items), "next": "Call complete_step('final', decision)."}
+        out = {"accepted": True, "items": len(items), "next": "Call complete_step('final', decision)."}
+        if len(incomplete) * 2 > len(items):
+            out["warning"] = (f"{len(incomplete)} of {len(items)} released dossiers are incomplete: the release "
+                              "starts with a warning paragraph.")
+        return out
 
     def _release_artifact(self, run_id: str, release: list[dict]) -> dict:
         estimates = self._by_unique(run_id, "estimate")
@@ -1225,4 +1440,5 @@ class Radar:
             ids = {n["source_id"] for n in context["funnel"] if n.get("source_id")}
             ids |= {context["guideline"]["source_id"]} - {None}
             ctx_sources = [self.store.source(run_id, s) | {"text": None} for s in sorted(ids)]
-        return {"run_id": run_id, "context": context, "context_sources": ctx_sources, "items": items}
+        return {"run_id": run_id, "context": context, "context_sources": ctx_sources, "items": items,
+                "company_profile": self.store.spec(run_id).get("company_profile")}
