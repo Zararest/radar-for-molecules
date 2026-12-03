@@ -15,6 +15,7 @@ from radar_mcp.schemas import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+OPTIONS = ("develop", "license", "manufacture")
 LOREM = ("Пероральный ингибитор, который исследуют у пациентов после прогрессирования на предшествующей терапии; "
          "дизайн рандомизированный, открытый, с контрольной группой стандартной терапии и первичной конечной точкой "
          "выживаемость без прогрессирования. ")
@@ -105,7 +106,10 @@ def _estimate(uid: str, sid: str, nct: str) -> EstimateIn:
         sponsor_portfolio_russia={"found": False, "summary": LOREM},
         novelty={"novelty_class": "unknown", "candidate_class": "ингибитор PARP", "what_is_new": LOREM},
         russian_trials={"found": False, "summary": LOREM}, patents_rights=LOREM,
-        recommendation="watch", main_reason=LOREM, main_risk=LOREM, revisit_condition=LOREM,
+        recommendation="watch", main_reason=LOREM, main_risk=LOREM,
+        revisit_condition="Результаты II фазы: окончание по реестру - III квартал 2027; затем решение о регистрации.",
+        options_considered={k: "Не подходит: эффективность не показана, ранняя фаза без отличий от конкурентов; "
+                               "права у разработчика, сведений о лицензировании нет." for k in OPTIONS},
         data_gaps=[LOREM] * 5, reasoning=LOREM * 3, handoff={"notes": LOREM * 2},
     ))
 

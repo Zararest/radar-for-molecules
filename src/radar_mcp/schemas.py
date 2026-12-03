@@ -521,10 +521,20 @@ class EstimateProductIn(BaseModel):
         default=None, description="Год запуска: источник с цитатой, где стоит год, или допущение с объяснением")
 
 
+class OptionsConsidered(BaseModel):
+    """Each business option considered explicitly: one line on why it fits or doesn't."""
+
+    develop: str = Field(min_length=10, description="Собственная разработка: подходит ли и почему (одна строка)")
+    license: str = Field(min_length=10, description="Лицензирование: подходит ли и почему (одна строка)")
+    manufacture: str = Field(min_length=10, description="Производство: подходит ли и почему (одна строка)")
+
+
 class EstimateDecisionIn(BaseModel):
     """Section 'decision': recommendation, gaps and the handoff."""
 
     recommendation: Literal["develop", "license", "manufacture", "watch", "deprioritize"]
+    options_considered: OptionsConsidered = Field(
+        description="По строке на develop, license, manufacture: какие критерии выполнены, каких нет")
     main_reason: str = Field(min_length=5)
     main_risk: str = Field(min_length=5)
     revisit_condition: str = Field(min_length=5)

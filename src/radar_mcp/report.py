@@ -146,6 +146,13 @@ def _history_lines(est: dict) -> list[str]:
     return out
 
 
+def _options_lines(est: dict) -> list[str]:
+    """The options considered, one compact line each (absent in estimates made before D48)."""
+    opts = est.get("options_considered") or {}
+    lines = [f"  - {ACTION_RU[k]}: {opts[k]}" for k in ("develop", "license", "manufacture") if opts.get(k)]
+    return ["- Рассмотренные варианты:", *lines] if lines else []
+
+
 def render_release(spec: dict, run_id: str, artifact: dict) -> str:
     lines = [
         f"# Выпуск радара {run_id}",
@@ -194,6 +201,7 @@ def render_release(spec: dict, run_id: str, artifact: dict) -> str:
             f"- Главное основание: {est['main_reason']}",
             f"- Главный риск: {est['main_risk']}",
             f"- Условие пересмотра: {est['revisit_condition']}",
+            *_options_lines(est),
             f"- Почему выбран: {sel['selection_rationale']}",
             f"- Полнота: {_verdict(ver, est)}"
             + (f" — не хватает: {'; '.join(ver.get('missing', []))}" if ver.get("missing") else ""),

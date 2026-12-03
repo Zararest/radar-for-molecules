@@ -53,7 +53,7 @@ STEP_TOOLS = {
 # tool result to a file, which small models can't read. A test measures every step on a 6-candidate fixture run.
 TASK_SIZE_BUDGET = 25_000
 # Sections of the instruction files that stay in the brief of get_task; the rest is fetched with get_reference.
-BRIEF_SECTIONS = ("Цель", "Вход и выход", "Порядок работы", "Правила", "Знания специалистов")
+BRIEF_SECTIONS = ("Цель", "Вход и выход", "Порядок работы", "Правила")
 REFERENCE_SECTIONS = {"fields": "Поля", "server_checks": "Что проверяет сервер", "explanations": "Пояснения"}
 REFERENCE_PARTS = {
     "glossary": "Глоссарий: английский термин → русский термин и сокращение. Перед тем как писать текст",
@@ -78,6 +78,12 @@ REGENERATE_CMD = ".venv/bin/python scripts/gen_adapters.py --harness {harness}"
 ESTIMATE_TEXT_FIELDS = ["regimen", "clinical_evidence", "comparability", "patents_rights",
                         "main_reason", "main_risk", "revisit_condition"]
 CONTEXT_VIEW_KEYS = ("disease", "funnel", "guideline", "reimbursement")
+# A 'watch' revisit condition names an awaited event and when it is due (calendar year, month or quarter).
+WATCH_PERIOD = re.compile(r"(?<!\d)(19|20)\d{2}(?!\d)|\b(январ|феврал|март|апрел|ма[йяю]\b|июн|июл|август|сентябр|"
+                          r"октябр|ноябр|декабр|квартал|полугоди)", re.I)
+WATCH_EVENTS = ("результат", "данные", "анализ", "отчёт", "отчет", "публикац", "доклад", "заверш", "оконч",
+                "регистрац", "одобрен", "решени", "заявк", "подач", "патент", "старт", "начал", "запуск", "включен",
+                "сделк", "исследован", "фаз")
 
 
 def _schema(model) -> dict:
@@ -1271,6 +1277,23 @@ class Radar:
                                   "or set is_assumption: true and explain in note how the year was derived.")
         elif section == "decision":
             errors += self._handoff_errors(run_id, data.handoff)
+            errors += self._watch_errors(data.recommendation, data.revisit_condition)
+        return errors
+
+    @staticmethod
+    def _watch_errors(recommendation: str, revisit_condition: str) -> list[str]:
+        """'watch' means a specific missing piece is expected at a known time: the revisit condition must name the
+        event and its date or period (D48)."""
+        if recommendation != "watch":
+            return []
+        text = revisit_condition.lower()
+        errors = []
+        if not any(w in text for w in WATCH_EVENTS):
+            errors.append("recommendation 'watch' needs revisit_condition to name the awaited event (results of a "
+                          "trial, a registration decision, a patent expiry, ...).")
+        if not WATCH_PERIOD.search(revisit_condition):
+            errors.append("recommendation 'watch' needs revisit_condition with a date or period: a year, a month or a "
+                          "quarter when the event is expected (e.g. from the trial's completion date in the registry).")
         return errors
 
     @staticmethod

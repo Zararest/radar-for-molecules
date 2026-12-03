@@ -52,7 +52,7 @@ def test_generated_domain_parts_are_current():
 
 # ---------------------------------------------------------------- instruction structure (E1)
 SECTIONS = ["Цель", "Вход и выход", "Порядок работы", "Правила", "Источники", "Поля", "Что проверяет сервер",
-            "Пояснения", "Знания специалистов"]
+            "Пояснения"]
 OPTIONAL = {"Пояснения"}
 
 
@@ -93,7 +93,7 @@ REFUSING = {"_run", "_task_for_step", "_task_with_tool", "_quote_error", "_hando
             "_model_check", "get_item", "get_reference", "_link_issues", "complete_task", "ctgov_search", "clinrec_read", "fetch_source",
             "read_source", "find_in_source", "add_target_record", "get_records", "submit_clusters",
             "_partition_issues", "_sourced_number_errors", "_source_errors", "_funnel_errors", "submit_context",
-            "_market_errors", "submit_market", "_section_errors", "_deprioritize_error", "submit_estimate_section",
+            "_market_errors", "submit_market", "_section_errors", "_watch_errors", "_deprioritize_error", "submit_estimate_section",
             "submit_estimate", "submit_verdict", "submit_release"}
 
 
@@ -142,6 +142,19 @@ def test_glossary_is_parsable_and_covers_the_core_terms():
                    ("mCRPC", "мКРРПЖ"), ("ADT", "АДТ"), ("PSMA", "ПСМА"), ("MA", "РУ"), ("INN", "МНН")):
         assert g.ru_abbr[en] == ru
     assert {"ecog", "nda", "brca1/2"} <= g.kept_latin
+    assert g.ru_abbr["ADR"] == "НР" and g.ru_abbr["AE"] == "НЯ"
+
+
+def test_glossary_gives_the_context_of_ambiguous_terms():
+    ru = {e["en"]: e["ru"] for e in language.load_glossary(DOMAIN / "glossary.md").entries}
+    assert "побочное действие" in ru["adverse event"] and "в результатах исследования" in ru["adverse event"]
+    assert "побочное действие" in ru["adverse drug reaction"]
+    assert "категория ответа" in ru["stable disease"] and "стабильное течение" in ru["stable disease"]
+    assert "категория ответа" in ru["progressive disease"] and "прогрессирующее течение" in ru["progressive disease"]
+    assert ru["randomized"].startswith("рандомизированное") and "не «случайное»" in ru["randomized"]
+    for en in ("open-label", "double-blind", "placebo-controlled", "arm", "response", "label", "indication",
+               "enrollment", "approval"):
+        assert "(" in ru[en] or " - " in ru[en], en
 
 
 def test_brief_and_reference_parts(tmp_path):

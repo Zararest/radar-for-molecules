@@ -230,7 +230,7 @@ New required estimate fields: `development_history` (every trial of the molecule
 
 ## D29. Recommendation rules
 
-The estimate instructions say: early phase (I / early II) → `watch` unless a strong, stated differentiation; competitors only with the same cohort, line and goal; the guideline's recommendation is the first competitor source; the candidate's class is not the competitors' class. These are instructions, not server checks.
+The estimate instructions say: early phase (I / early II) → `watch` unless a strong, stated differentiation; competitors only with the same cohort, line and goal; the guideline's recommendation is the first competitor source; the candidate's class is not the competitors' class. These are instructions, not server checks. Extended by D48 (recommendation criteria; `watch` needs an awaited event and a date, checked by the server).
 
 ## D30. Event date rules
 
@@ -248,7 +248,7 @@ Each search record states `date_kind`; the server refuses a kind that doesn't fi
 
 ## D33. Fixed structure of the instruction files
 
-Every `domain/pharma/*.md` step file has the same sections in the same order: Цель; Вход и выход; Порядок работы; Правила (each rule marked **Обязательно** / **Желательно** / **Можно**); Источники (registry IDs); Поля (field | what to write | where from | if no data); Что проверяет сервер; Пояснения (optional); Знания специалистов. A test checks the order and the markers. The procedure lives only in the domain files: `instructions/agents/*.md` (formerly `adapters/agents/`) keep the role, the `get_task` bootstrap and the last-message format. The main-agent skill stays a runbook with the same rule markers.
+Every `domain/pharma/*.md` step file has the same sections in the same order: Цель; Вход и выход; Порядок работы; Правила (each rule marked **Обязательно** / **Желательно** / **Можно**); Источники (registry IDs); Поля (field | what to write | where from | if no data); Что проверяет сервер; Пояснения (optional). (An empty «Знания специалистов» section was removed in D47.) A test checks the order and the markers. The procedure lives only in the domain files: `instructions/agents/*.md` (formerly `adapters/agents/`) keep the role, the `get_task` bootstrap and the last-message format. The main-agent skill stays a runbook with the same rule markers.
 
 "Что проверяет сервер" is generated from `src/radar_mcp/checks.py` (check, what to do when refused). A test extracts every refusal and warning message of the agent-facing engine code and the schema validators and requires each to match an entry, and every entry to match a message.
 
@@ -277,7 +277,7 @@ Instructions, skills, code and docs are self-contained. A test fails if a tracke
 
 ## D38. Task size budget: brief in get_task, the rest in get_reference
 
-`get_task` returns the step brief (Цель, Вход и выход, Порядок работы, Правила, Знания специалистов of `common.md` and the step file), `input`, `allowed_tools` and `reference`: the list of parts an agent fetches with `get_reference(task_id, part)` when the brief says so: `glossary`, `sources` (the step's «Источники» section and the registry entries with their notes), `fields`, `schema` (estimate: `schema:<section>`, `schema:market`), `server_checks`, `explanations`, and for estimate and verify `context` (the full market context, no longer repeated in every `get_item`). The verifier's `get_item` shows the candidate's records in short form. The Russian style table moved to `common.md` «Пояснения». Budget: every `get_task`, `get_reference` and `get_item` answer ≤ 25 000 characters as the MCP server serializes it (`TASK_SIZE_BUDGET`); `tests/test_task_size.py` measures every step on a 6-candidate run with a market context. Supersedes the `sources` / `output_schema` fields of D32 and D34.
+`get_task` returns the step brief (Цель, Вход и выход, Порядок работы, Правила of `common.md` and the step file), `input`, `allowed_tools` and `reference`: the list of parts an agent fetches with `get_reference(task_id, part)` when the brief says so: `glossary`, `sources` (the step's «Источники» section and the registry entries with their notes), `fields`, `schema` (estimate: `schema:<section>`, `schema:market`), `server_checks`, `explanations`, and for estimate and verify `context` (the full market context, no longer repeated in every `get_item`). The verifier's `get_item` shows the candidate's records in short form. The Russian style table moved to `common.md` «Пояснения». Budget: every `get_task`, `get_reference` and `get_item` answer ≤ 25 000 characters as the MCP server serializes it (`TASK_SIZE_BUDGET`); `tests/test_task_size.py` measures every step on a 6-candidate run with a market context. Supersedes the `sources` / `output_schema` fields of D32 and D34.
 
 **Why:** the estimate task had grown to about 54 000 characters; a harness saves a large tool result to a file, which small models could not read in run 1.
 
@@ -321,6 +321,28 @@ The instructions lived in generated `.claude/` files, which made the project loo
 - Unchanged: Claude Code files are committed (reference harness), others generated on demand; every generated file carries an input hash, and the skill's header also carries the runbook's hash, so `--check` and the `start_run` preflight still catch a changed runbook. A harness without a writer gets a clear error from `get_runbook`.
 
 **Why:** a runbook served by the server is the same text in every harness and can't drift from the per-harness copies; a new harness needs only a writer for its file formats.
+
+## D47. Specialists' method as general rules; no empty sections
+
+The «Знания специалистов» sections were empty in every domain file; they are removed (fixed structure test and `BRIEF_SECTIONS` updated). The method a specialist follows when analysing a candidate is written into the step rules as general rules instead:
+- Estimate: the «Порядок работы» follows one reasoning chain per candidate: the trial found → earlier phases and their results → the molecule's class and what is new in it → the developer's position in Russia → the current Russian clinical guideline: cohort and competitors for the same goal → patients from the context funnel → what is missing → the options and the recommendation.
+- Context: the shared links of that chain: patient numbers from at least two independent sources, compared; numbers that differ many-fold usually measure different things (registered with a diagnosis vs prevalence from surveys) and become different funnel nodes; a share is applied to the base it was measured on.
+- One short worked example in estimate «Пояснения» (a reference part, not the brief) with a fictional molecule, XR-17, labelled «пример хода рассуждения, не шаблон: не переносить выводы и числа».
+
+**Why:** general rules apply to any target; a worked example on a real drug anchors agents on its conclusions and numbers. A fictional molecule shows the chain without that risk, and keeping it out of the brief keeps `get_task` within the size budget.
+
+## D48. Recommendation criteria
+
+Stored runs had 16 `watch`, 4 `deprioritize` and no `develop` / `license` / `manufacture`. Causes: the field table's «если нет данных» for `recommendation` was `watch` (a default), no option had positive criteria, and `watch` was defined as «данных мало». Now:
+- No default. The estimate's «Поля» has a decision table with the conditions of each option: `license` (efficacy shown, not registered in Russia, the rights holder has no own presence in Russia or licenses territories, demand in Russia), `manufacture` (used in Russia or in a guideline / ЖНВЛП, Russian patent expired or expiring within about 3 years, procurement volume, technology within the company's reach), `develop` (validated mechanism with room for an improved product, feasible for the company), `watch` (a specific missing piece expected at a known time), `deprioritize` (negative or stopped, rights unavailable, market too small).
+- A new required decision field `options_considered`: one line each for `develop`, `license`, `manufacture` on which conditions hold. It is shown in the release under the recommendation, linted as Russian text, and the verifier checklist has an item for it.
+- Server check: `watch` needs a `revisit_condition` that names an awaited event (a word such as results, analysis, registration, decision, patent, completion) and a date or period (a year, a month or a quarter). The early-phase rule reads «ранняя фаза без отличий → watch с датой ожидаемых данных».
+
+**Why:** a recommendation must follow from stated criteria, and `watch` must say what is awaited and when, so it can be revisited.
+
+## D49. Glossary contexts
+
+Where an English term has more than one Russian rendering, the Russian cell says which to use where (the 4-column format is unchanged, so the lint still parses it). Russian clinical guidelines use «побочное действие» about five times as often as «нежелательное явление», and always «рандомизированное», so: adverse event → «нежелательное явление» in trial results, «побочное действие» for a drug's known effects; a new entry adverse drug reaction (ADR → НР); stable / progressive disease → a response category (RECIST) vs the course of the disease; randomized, open-label, double-blind, placebo-controlled with a short explanation and the wrong renderings to avoid; context for approval, label, indication, enrollment, arm, response, line of therapy, sponsor, withdrawn; new entries for biosimilar, biobetter, licensing agreement, completed, disease progression.
 
 ---
 

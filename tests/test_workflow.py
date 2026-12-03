@@ -109,7 +109,9 @@ def _estimate(uid, source_id):
         sponsor_portfolio_russia={"found": False, "summary": "searched ГРЛС by sponsor name, nothing found"},
         novelty={"novelty_class": "unknown", "candidate_class": "oral small molecule", "what_is_new": "unknown"},
         russian_trials={"found": False, "summary": "no Russian sites in the registry record"},
-        main_risk="phase 2 may fail", revisit_condition="phase 2 readout",
+        main_risk="phase 2 may fail", revisit_condition="результаты II фазы, окончание по реестру - 2027",
+        options_considered={"develop": "нет: класс не подтверждён", "license": "нет: эффективность не показана",
+                            "manufacture": "нет: препарат не зарегистрирован"},
         evidence=[{"claim": "Phase 2", "source_id": source_id, "quote": "Phases: PHASE2", "info_date": "2026-10-01"}],
         reasoning="test estimate reasoning",
         data_gaps=["all market inputs are assumptions"],
@@ -256,6 +258,7 @@ def test_full_run_and_gates(radar):
     assert "США" in md and "Япония" in md and "II фаза" in md and "регистрация исследования 01.10.2026" in md
     assert "Период: 01.09.2026 — 25.11.2026" in md and "досье неполное" in md
     assert "новые пациенты в год" in md and "new_patients" not in md
+    assert "- Рассмотренные варианты:" in md and "  - Лицензирование: нет: эффективность не показана" in md
     steps = [json.loads(line) for line in (run_dir / "log.jsonl").read_text().splitlines()]
     assert [s["step"] for s in steps if s["event"] == "step_completed"] == [
         "intake", "search", "dedup", "context", "estimate", "verify", "final"]
@@ -413,6 +416,29 @@ def _to_estimate(radar, **spec):
     _build_context(radar)
     (t,) = radar.create_tasks("estimate")["task_ids"]
     return sid, t
+
+
+def test_watch_needs_an_awaited_event_and_a_date(radar):
+    sid, t = _to_estimate(radar)
+    assert radar.submit_market(t, "U-001", MarketInputs.model_validate(MARKET))["accepted"]
+    decision = {k: v for k, v in _estimate("U-001", sid).model_dump().items()
+                if k in ESTIMATE_SECTIONS["decision"].model_fields}
+    for vague, expected in (("наблюдать, данных мало", ("awaited event", "date or period")),
+                            ("результаты II фазы", ("date or period",)),
+                            ("пересмотреть в 2027", ("awaited event",))):
+        res = radar.submit_estimate_section(t, "U-001", "decision", {**decision, "revisit_condition": vague})
+        assert res["accepted"] is False and len(res["errors"]) == len(expected), (vague, res)
+        assert all(e in " ".join(res["errors"]) for e in expected)
+    for ok in ("результаты II фазы, окончание по реестру - III квартал 2027", "решение FDA о регистрации в марте",
+               "данные промежуточного анализа, 2028"):
+        assert radar.submit_estimate_section(t, "U-001", "decision", {**decision, "revisit_condition": ok})[
+            "accepted"], ok
+    # Other recommendations don't need a date; options_considered is required for every recommendation
+    lic = {**decision, "recommendation": "license", "revisit_condition": "если права уже проданы"}
+    assert radar.submit_estimate_section(t, "U-001", "decision", lic)["accepted"]
+    res = radar.submit_estimate_section(t, "U-001", "decision", {k: v for k, v in lic.items()
+                                                                  if k != "options_considered"})
+    assert res["accepted"] is False and "options_considered" in res["errors"][0]
 
 
 def test_record_ids_do_not_collide_after_replacement(radar):

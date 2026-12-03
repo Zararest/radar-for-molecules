@@ -37,7 +37,7 @@ Harness adapters (thin generated pointers; don't edit them):
 - `company_profile.toml` (optional, git-ignored; see `company_profile.example.toml`): the company's capabilities,
   budget and preferred options, frozen into each run (D43).
 - `domain/pharma/`: domain instructions for each step (Russian, fixed sections: decision D33), the source registry
-  (`sources.toml` → generated `sources.md`) and the glossary (`glossary.md`). Specialist knowledge goes here.
+  (`sources.toml` → generated `sources.md`) and the glossary (`glossary.md`). Specialist knowledge goes here, as general rules in the step files (D47).
 - `runs/`: run data (SQLite, `log.jsonl`, `artifacts/`). Not committed.
 - `draft/`: local notes and reports. Not committed.
 - `docs/`: decisions, workflow, POC notes. The workflow diagrams are in `docs/workflow-schema.md` (picture: `docs/img/workflow.svg`).

@@ -63,7 +63,7 @@ estimators split by dossier section, verification after every step, pairwise ran
 **Other POC simplifications:**
 - Verifiers are Claude Code subagents. The question of the MCP server calling a model itself stays open.
 - The server runs from `.venv`, not as a bundled binary.
-- Specialist knowledge sections in `domain/pharma/*.md` are empty placeholders.
+- Specialist knowledge is written into the step rules of `domain/pharma/*.md` as general rules (D47); there are no separate specialist sections.
 
 ## Run profiles (F2)
 

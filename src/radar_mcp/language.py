@@ -138,6 +138,8 @@ def estimate_texts(e: dict) -> list[tuple[str, str]]:
             _add(out, f"competitors[{i}].{k}", c.get(k))
     for i, a in enumerate(e.get("russia_alternatives") or []):
         _add(out, f"russia_alternatives[{i}].note", a.get("note"))
+    for k, v in _dict(e.get("options_considered")).items():
+        _add(out, f"options_considered.{k}", v)
     for k in ("candidate_class", "what_is_new"):
         _add(out, f"novelty.{k}", _dict(e.get("novelty")).get(k))
     _add(out, "sponsor_russia.note", _dict(e.get("sponsor_russia")).get("note"))
