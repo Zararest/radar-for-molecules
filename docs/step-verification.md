@@ -1,6 +1,8 @@
 # Step verification: design proposal
 
 > **Update (run 1, D15):** the verify step was redefined as a completeness check, "everything is present and checkable". Re-checking each claim is no longer its job. Per-claim reproduction described below is kept as a reference for an optional later step (F3).
+>
+> **What the POC implements of this proposal:** the step boundary is owned by the MCP server, but through `create_tasks` / `complete_step` (no `start_step` / `submit_step`); the gate checks that all tasks are done, the artifact is complete and a decision is written (D12). Script checks run on every submission (schemas, quotes and registry IDs in cached sources, funnel structure, market recomputation; see `src/radar_mcp/checks.py`). Verifiers are harness subagents (`radar-verify`) started by the main agent, not LLM calls made by the server; they get the automatic checks and fill a checklist (`complete` / `incomplete`). Step decisions and every tool call go to `log.jsonl`; no per-claim verifier records, attempt counter or `needs_human` state exist yet. How the server would call a verifier model itself is still open (options below).
 
 Status: **proposal** (not yet accepted). Date: 2026-11-25. Related decisions: D4, D5 and D8 in `decisions.md`.
 

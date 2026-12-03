@@ -188,7 +188,7 @@ Record IDs continue from the highest existing number per run and kind, in the sa
 ## D22. Stricter inputs
 
 - Search records need `event_date`: a record without one is refused.
-- `submit_market` refuses `eligible_patients`, `price_rub` or `packs_per_month` at 0 unless `market_not_estimated_reason` is given. The estimate must then be `deprioritize`, and the release says the market was not estimated instead of showing zeros.
+- `submit_market` refuses `new_patients_per_year` (computed from its funnel node), `price_rub` or `packs_per_month` at 0 unless `market_not_estimated_reason` is given. The estimate must then be `deprioritize`, and the release says the market was not estimated instead of showing zeros.
 - `launch_year` has the same structure as a market input: a source with a quote that states the year, or an explained assumption.
 
 ## D23. Russian release template
