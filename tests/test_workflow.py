@@ -8,7 +8,7 @@ import pytest
 from radar_mcp.config import load_config
 from radar_mcp.engine import GateError, Radar
 from radar_mcp.schemas import (
-    ClusterIn, EstimateIn, MarketContextIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn,
+    ESTIMATE_SECTIONS, ClusterIn, EstimateIn, MarketContextIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn,
     VerdictIn,
 )
 
@@ -110,11 +110,21 @@ def _estimate(uid, source_id):
         novelty={"novelty_class": "unknown", "candidate_class": "oral small molecule", "what_is_new": "unknown"},
         russian_trials={"found": False, "summary": "no Russian sites in the registry record"},
         main_risk="phase 2 may fail", revisit_condition="phase 2 readout",
-        evidence=[{"claim": "Phase 2", "source_id": source_id, "quote": "Phases: PHASE2"}],
+        evidence=[{"claim": "Phase 2", "source_id": source_id, "quote": "Phases: PHASE2", "info_date": "2026-10-01"}],
         reasoning="test estimate reasoning",
         data_gaps=["all market inputs are assumptions"],
         handoff={"notes": "Every market input is an assumption; check Russian epidemiology first."},
     ))
+
+
+def _submit_estimate(radar, task_id, est: EstimateIn) -> dict:
+    """Submit an estimate section by section, then assemble it (B8). Returns the first refusal or the result."""
+    data = est.model_dump()
+    for name, model in ESTIMATE_SECTIONS.items():
+        res = radar.submit_estimate_section(task_id, est.unique_id, name, {k: data[k] for k in model.model_fields})
+        if not res["accepted"]:
+            return res
+    return radar.submit_estimate(task_id, est.unique_id)
 
 
 def test_full_run_and_gates(radar):
@@ -176,12 +186,12 @@ def test_full_run_and_gates(radar):
     assert item["sources_from_search"][0]["source_id"] == sid
     with pytest.raises(GateError):
         radar.get_item(t_es, "U-999")
-    assert radar.submit_estimate(t_es, _estimate("U-001", sid))["accepted"] is False  # market inputs first
+    assert _submit_estimate(radar, t_es, _estimate("U-001", sid))["accepted"] is False  # market inputs first
     assert radar.submit_market(t_es, "U-001", MarketInputs.model_validate(MARKET))["accepted"]
-    res = radar.submit_estimate(t_es, _estimate("U-001", sid))
+    res = _submit_estimate(radar, t_es, _estimate("U-001", sid))
     assert res["market"]["scenarios"]["base"]["years"][2]["revenue_rub"] == 28_800_000
     assert "monthly" not in res["market"]["scenarios"]["base"]
-    assert radar.submit_estimate(t_es, _estimate("U-999", sid))["accepted"] is False
+    assert _submit_estimate(radar, t_es, _estimate("U-999", sid))["accepted"] is False
     radar.complete_task(t_es, "Estimated U-001")
     assert radar.complete_step("estimate", "All unique targets estimated (1 of 1).")["passed"]
 
@@ -189,7 +199,10 @@ def test_full_run_and_gates(radar):
     (t_vf,) = radar.create_tasks("verify")["task_ids"]
     item = radar.get_item(t_vf, "U-001")
     assert "reasoning" not in item["estimate"]
-    assert all(c["passed"] for c in item["automatic_checks"]), item["automatic_checks"]
+    assert all(c["passed"] for c in item["automatic_checks"] if c["blocking"]), item["automatic_checks"]
+    lang = next(c for c in item["automatic_checks"] if c["check"].startswith("language"))
+    assert lang["blocking"] is False and lang["passed"] is False  # the test data is English
+    assert lang["detail"]["by_kind"]["latin_word"] > 0
     with pytest.raises(ValueError):  # a missing item can't be 'complete'
         VerdictIn(unique_id="U-001", status="complete", checklist=[{"item": "cohort", "result": "missing"}])
     with pytest.raises(ValueError):  # 'incomplete' must say what is missing
@@ -313,7 +326,7 @@ def test_complete_verdict_refused_when_automatic_check_fails(radar):
     (t,) = radar.create_tasks("estimate")["task_ids"]
     est = _estimate("U-001", sid).model_copy(update={"data_gaps": []})  # assumptions but no gaps listed
     radar.submit_market(t, "U-001", MarketInputs.model_validate(MARKET))
-    radar.submit_estimate(t, est)
+    _submit_estimate(radar, t, est)
     radar.complete_task(t, "estimated U-001")
     radar.complete_step("estimate", "Estimated the single candidate.")
     (t,) = radar.create_tasks("verify")["task_ids"]
@@ -427,10 +440,10 @@ def test_zero_market_needs_reason_and_deprioritize(radar):
     full = MarketInputs.model_validate(MARKET)
     assert radar.submit_market(t, "U-001", full, "no data")["accepted"] is False  # reason without zeros
     assert radar.submit_market(t, "U-001", zero, "Нет данных о численности когорты в РФ")["accepted"]
-    res = radar.submit_estimate(t, _estimate("U-001", sid))  # 'watch'
+    res = _submit_estimate(radar, t, _estimate("U-001", sid))  # 'watch'
     assert res["accepted"] is False and "deprioritize" in res["errors"][0]
     est = _estimate("U-001", sid).model_copy(update={"recommendation": "deprioritize"})
-    assert radar.submit_estimate(t, est)["accepted"]
+    assert _submit_estimate(radar, t, est)["accepted"]
     radar.complete_task(t, "estimated U-001")
     radar.complete_step("estimate", "Estimated the single candidate.")
     (t,) = radar.create_tasks("verify")["task_ids"]
@@ -456,12 +469,12 @@ def test_launch_year_is_sourced_or_explained(radar):
     with pytest.raises(ValueError):  # an assumption needs a note
         with_year({"value": 2030, "is_assumption": True})
 
-    res = radar.submit_estimate(t, with_year({"value": 2030, "is_assumption": False, "source_id": sid,
+    res = _submit_estimate(radar, t, with_year({"value": 2030, "is_assumption": False, "source_id": sid,
                                               "quote": "Last update posted: 2026-10-01"}))
     assert res["accepted"] is False and "launch_year" in res["errors"][0]
-    assert radar.submit_estimate(t, with_year({"value": 2026, "is_assumption": False, "source_id": sid,
+    assert _submit_estimate(radar, t, with_year({"value": 2026, "is_assumption": False, "source_id": sid,
                                                "quote": "Last update posted: 2026-10-01"}))["accepted"]
-    assert radar.submit_estimate(t, with_year({"value": 2031, "is_assumption": True,
+    assert _submit_estimate(radar, t, with_year({"value": 2031, "is_assumption": True,
                                                "note": "phase 2 ends 2027 + 4 years"}))["accepted"]
 
 
@@ -607,7 +620,7 @@ def test_market_populations_come_from_funnel_nodes(radar):
     pops = res["market"]["populations"]
     assert pops["new_patients_per_year"]["base"] == 200 and pops["new_patients_per_year"]["node_value"] == 400
     assert pops["prevalent_pool"]["base"] == 500
-    assert radar.submit_estimate(t, _estimate("U-001", sid))["accepted"]
+    assert _submit_estimate(radar, t, _estimate("U-001", sid))["accepted"]
     radar.complete_task(t, "estimated U-001")
     radar.complete_step("estimate", "Estimated the single candidate.")
     (t,) = radar.create_tasks("verify")["task_ids"]
@@ -624,7 +637,7 @@ def test_development_history_and_russia_fields(radar):
     base = _estimate("U-001", sid).model_dump()
 
     def submit(**over):
-        return radar.submit_estimate(t, EstimateIn.model_validate({**base, **over}))
+        return _submit_estimate(radar, t, EstimateIn.model_validate({**base, **over}))
 
     with pytest.raises(ValueError):  # the section is required
         EstimateIn.model_validate({**base, "development_history": []})
@@ -718,3 +731,61 @@ def test_date_kind_must_fit_event_type():
     from pydantic import ValidationError
     with pytest.raises(ValidationError, match="date_kind"):
         _record("S-0001", date_kind=None)
+
+
+# ---------------------------------------------------------------- phase 4: sectioned estimate, info dates, language
+def test_estimate_is_submitted_by_sections(radar):
+    sid, t = _to_estimate(radar)
+    radar.submit_market(t, "U-001", MarketInputs.model_validate(MARKET))
+    data = _estimate("U-001", sid).model_dump()
+
+    def section(name, **over):
+        return radar.submit_estimate_section(t, "U-001", name, {**{k: data[k] for k in ESTIMATE_SECTIONS[name]
+                                                                    .model_fields}, **over})
+
+    assert "Unknown section" in radar.submit_estimate_section(t, "U-001", "market", {})["errors"][0]
+    bad = radar.submit_estimate_section(t, "U-001", "cohort", {"cohort": data["cohort"]})
+    assert bad["accepted"] is False and bad["errors"] == ["cohort.regimen: Field required"]
+    undated = [{**data["evidence"][0], "info_date": None}]
+    res = section("evidence", evidence=undated)
+    assert res["accepted"] is False and "info_date" in res["errors"][0]
+    res = section("evidence", evidence=[{**undated[0], "info_date_unknown": True}])
+    assert res["accepted"] and res["sections_missing"] == ["cohort", "competition", "product", "decision"]
+    assert "Sections not submitted" in radar.submit_estimate(t, "U-001")["errors"][0]
+    assert section("cohort", guideline_ref={"clinrec_id": "1_1", "source_id": "S-0999"})["accepted"] is False
+    for name in ("cohort", "competition", "product"):
+        assert section(name)["accepted"]
+    res = section("decision")
+    assert res["accepted"] and res["sections_missing"] == [] and "submit_estimate" in res["next"]
+    assert radar.get_item(t, "U-001")["estimate_sections_saved"] == sorted(ESTIMATE_SECTIONS)
+    assert radar.submit_estimate(t, "U-001")["accepted"]
+    # Resubmitting a section replaces it and un-assembles the estimate
+    res = section("decision", main_reason="ранние данные, нужна II фаза")
+    assert res["accepted"] and "submit_estimate again" in res["note"]
+    assert radar.complete_task(t, "estimated U-001")["completed"] is False
+    assert radar.submit_estimate(t, "U-001")["accepted"]
+    est = radar.store.records(radar.store.active_run(), "estimate")[-1]
+    assert est["main_reason"] == "ранние данные, нужна II фаза" and est["evidence"][0]["info_date_unknown"]
+    assert radar.complete_task(t, "estimated U-001")["completed"]
+
+
+def test_language_warnings_are_returned_not_refused(radar):
+    sid, t = _to_estimate(radar)
+    assert radar.store.records(radar.store.active_run(), "target")[0]["indication"] == "mCRPC"  # English: accepted
+    radar.submit_market(t, "U-001", MarketInputs.model_validate(MARKET))
+    data = _estimate("U-001", sid).model_dump()
+    res = radar.submit_estimate_section(t, "U-001", "cohort", {"cohort": data["cohort"], "regimen": "oral daily"})
+    assert res["accepted"] and res["language_warnings"]["by_kind"]["latin_word"] >= 2
+
+
+def test_search_record_language_warning(radar):
+    radar.start_run(RunSpec(target="prostate cancer", period_from="2026-09-01", period_to="2026-11-25",
+                            countries=["US"]))
+    (t,) = radar.create_tasks("search", [SearchTaskIn(country="US", focus="trials")])["task_ids"]
+    sid = radar.store.add_source(radar.store.active_run(), "https://clinicaltrials.gov/study/NCT01234567",
+                                 "XYZ-101", "ctgov", SOURCE_TEXT)
+    res = radar.add_target_record(t, _record(sid))
+    assert res["accepted"] and "metastatic" in " ".join(res["language_warnings"]["examples"])
+    ru = radar.add_target_record(t, _record(sid, indication="рак предстательной железы",
+                                            population="метастатический, кастрационно-резистентный"))
+    assert ru["accepted"] and "language_warnings" not in ru

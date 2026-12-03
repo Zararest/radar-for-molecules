@@ -202,9 +202,11 @@ def render_release(spec: dict, run_id: str, artifact: dict) -> str:
             "- История разработки:",
             *_history_lines(est),
         ]
+        g = est.get("guideline_ref")
         lines += [
             "",
-            "**Когорта:** " + f"{est['cohort']['disease_state']}; {est['cohort']['prior_therapy']}; {est['cohort']['criteria']}",
+            "**Когорта:** " + f"{est['cohort']['disease_state']}; {est['cohort']['prior_therapy']}; {est['cohort']['criteria']}"
+            + (f" (по КР {g['clinrec_id']}, версия {g.get('version') or '—'})" if g else ""),
             "",
         ]
         lines += _market_lines(est)

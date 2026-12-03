@@ -16,7 +16,8 @@ from . import adapters
 from .config import load_config
 from .engine import NOT_COUNTED_TOOLS, GateError, Radar
 from .schemas import (
-    ClusterIn, EstimateIn, MarketContextIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn,
+    ClusterIn, EstimateSection, MarketContextIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn,
+    VerdictIn,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -137,8 +138,8 @@ def submit_release(items: list[ReleaseItem]) -> dict:
 # ----------------------------------------------------------------- subagents
 @tool
 def get_task(task_id: str, agent_model: str) -> dict:
-    """[subagent] Get your task: instructions (brief), input data, exact output schema and allowed tools.
-    Call this first. agent_model = the name or ID of the model you run on, as you know it."""
+    """[subagent] Get your task: instructions (brief, with the glossary), input data, the data sources for your
+    step and country (sources), exact output schema and allowed tools. Call this first. agent_model = the name or ID of the model you run on, as you know it."""
     return radar.get_task(task_id, agent_model)
 
 
@@ -274,10 +275,21 @@ def submit_market(task_id: str, unique_id: str, inputs: MarketInputs,
 
 
 @tool
-def submit_estimate(task_id: str, estimate: EstimateIn) -> dict:
-    """[estimate] Submit the estimate for one unique target (call submit_market for it first).
-    The server computes the market numbers from the saved inputs. Resubmitting replaces the estimate."""
-    return radar.submit_estimate(task_id, estimate)
+def submit_estimate_section(task_id: str, unique_id: str, section: EstimateSection, data: dict) -> dict:
+    """[estimate] Save one section of a candidate's estimate. `data` follows output_schema.sections[section]
+    from get_task. Sections: cohort (cohort, regimen, guideline_ref), evidence (clinical_evidence, comparability,
+    development_history, evidence), competition (competitors, russia_alternatives), product (sponsor_russia,
+    sponsor_portfolio_russia, novelty, reimbursement, russian_trials, patents_rights, launch_year), decision
+    (recommendation, main_reason, main_risk, revisit_condition, data_gaps, reasoning, handoff).
+    Each section is checked on its own; resubmitting a section replaces it (then call submit_estimate again)."""
+    return radar.submit_estimate_section(task_id, unique_id, section, data)
+
+
+@tool
+def submit_estimate(task_id: str, unique_id: str) -> dict:
+    """[estimate] Assemble the candidate's five saved sections and its market inputs (submit_market), run the full
+    check and store the estimate. The server computes the market numbers from the saved inputs."""
+    return radar.submit_estimate(task_id, unique_id)
 
 
 @tool

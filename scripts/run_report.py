@@ -1,4 +1,5 @@
-"""Summarize a run for review: steps, tasks and their research calls, rejections, gate failures, estimates.
+"""Summarize a run for review: steps, tasks and their research calls, rejections, gate failures, sources by
+registry, estimates with the language lint count.
 
 Usage: .venv/bin/python scripts/run_report.py [run_id]   (default: the active run)
 Prints Markdown and writes it to runs/<run_id>/run_report.md.
@@ -7,6 +8,7 @@ Prints Markdown and writes it to runs/<run_id>/run_report.md.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import sys
 from collections import Counter, defaultdict
@@ -15,6 +17,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "runs"
+sys.path.insert(0, str(ROOT / "src"))
+
+from radar_mcp import language, source_registry  # noqa: E402
 
 
 def cut(text, n=110) -> str:
@@ -90,8 +95,27 @@ def main() -> int:
 
     def records(kind):  # current versions only
         current = " AND superseded_at IS NULL" if has_superseded else ""
-        rows = db.execute(f"SELECT data FROM records WHERE run_id=? AND kind=?{current}", (run_id, kind)).fetchall()
-        return [json.loads(r["data"]) for r in rows]
+        rows = db.execute(f"SELECT record_id, data FROM records WHERE run_id=? AND kind=?{current}",
+                          (run_id, kind)).fetchall()
+        return [json.loads(r["data"]) | {"record_id": r["record_id"]} for r in rows]
+
+    domain = ROOT / "domain" / spec.get("domain", "pharma")
+    registry = source_registry.load(domain / "sources.toml") if (domain / "sources.toml").exists() else []
+    cited = set()
+    for r in db.execute("SELECT data FROM records WHERE run_id=?" + (" AND superseded_at IS NULL" if has_superseded
+                                                                   else ""), (run_id,)):
+        cited |= set(re.findall(r"S-\d{4}", r["data"]))
+    by_registry: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for r in db.execute("SELECT source_id, url FROM sources WHERE run_id=?", (run_id,)):
+        key = source_registry.match_url(registry, r["url"]) or "not in the registry"
+        by_registry[key][0] += 1
+        by_registry[key][1] += r["source_id"] in cited
+    names = {s.id: s.name for s in registry}
+    out += ["", "## Sources by registry", "", "| Registry | Source | Cached | Cited |", "|---|---|---|---|"]
+    out += [f"| {k} | {names.get(k, '—')} | {v[0]} | {v[1]} |"
+            for k, v in sorted(by_registry.items(), key=lambda kv: -kv[1][0])] or ["| — | none | 0 | 0 |"]
+    unused = [s.id for s in registry if s.id not in by_registry]
+    out.append(f"\nRegistry sources not reached in this run: {', '.join(unused) or 'none'}")
 
     targets = records("target")
     out += ["", "## Search output", "", f"- Records: {len(targets)}; sources cached: "
@@ -119,18 +143,26 @@ def main() -> int:
                 f"{n['value']:,.0f} | {'assumption' if n['is_assumption'] else n['source_id']} |" for n in ctx["funnel"]]
 
     estimates, verdicts = records("estimate"), {v["unique_id"]: v for v in records("verdict")}
+    lint = language.lint_run(targets, clusters, {e["unique_id"]: e for e in estimates},
+                             contexts[-1] if contexts else None, [s.name for s in registry],
+                             language.load_glossary(domain / "glossary.md"))
     if estimates:
         out += ["", "## Estimates", "", "| Candidate | Recommendation | Year 3 base revenue, ₽ | Population from | "
-                "Assumed inputs | Data gaps | Verdict |", "|---|---|---|---|---|---|---|"]
+                "Assumed inputs | Data gaps | Language lint | Verdict |", "|---|---|---|---|---|---|---|---|"]
         for e in estimates:
             v, m = verdicts.get(e["unique_id"], {}), e["market"]
             years = m["scenarios"]["base"].get("years")
             revenue = years[2]["revenue_rub"] if years else m["scenarios"]["base"].get("revenue_rub", 0)  # old runs
             pop = m.get("populations", {}).get("new_patients_per_year", {})
             source = f"node {pop['node_id']}" if pop.get("node_id") else ("typed" if pop else "—")
+            n_lint = lint["candidates"].get(e["unique_id"], {}).get("count", 0)
             out.append(f"| {e['unique_id']} | {e['recommendation']} | {revenue:,.0f} | {source} | "
                        f"{len(m['assumption_inputs'])}/{m.get('input_count', 6)} | {len(e['data_gaps'])} | "
-                       f"{v.get('status', '—')} {cut('; '.join(v.get('missing', [])), 80)} |")
+                       f"{n_lint} | {v.get('status', '—')} {cut('; '.join(v.get('missing', [])), 80)} |")
+    out += ["", "## Language lint (warnings; details: scripts/lang_lint.py)", ""]
+    if lint["context"]:
+        out.append(f"- Market context: {lint['context']['count']} {lint['context']['by_kind']}")
+    out += [f"- {uid}: {res['count']} {res['by_kind']}" for uid, res in lint["candidates"].items()] or ["- nothing to lint"]
 
     text = "\n".join(out) + "\n"
     (RUNS / run_id / "run_report.md").write_text(text, encoding="utf-8")

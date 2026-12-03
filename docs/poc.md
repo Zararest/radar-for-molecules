@@ -28,12 +28,20 @@ More diagrams are in `workflow-schema.md`: step order and gates, one agent task 
 - The market calculation is done by a script (`market.py`): a monthly model of new and continuing patients over
   36 months, reported by year. The agent only supplies the inputs, each with a source or marked as an assumption;
   populations reference funnel nodes (node value × share), so every estimate starts from the same numbers.
-- Verdict rule: a failed automatic check or a missing checklist item sets the status to `incomplete`. Choosing an incomplete candidate requires a written reason.
+- Estimates are submitted in five sections (`submit_estimate_section`), each checked on its own, then assembled and
+  checked as a whole (`submit_estimate`). Every estimate `evidence` carries the date of its information (`info_date`)
+  or says there is none.
+- Verdict rule: a failed blocking automatic check or a missing checklist item sets the status to `incomplete`. Choosing an incomplete candidate requires a written reason.
+- Language: free text must be Russian, terms per `domain/pharma/glossary.md`. A lint flags Latin words, English
+  abbreviations with a Russian equivalent and source IDs in prose; it only warns (submission responses, a
+  non-blocking automatic check, `run_report.py`, `scripts/lang_lint.py`).
 - Isolation:
   - subagents get their input only through `get_task`
   - the verifier doesn't see the estimator's reasoning
   - the main agent's tools return counts, not records
 - Every tool call is logged to `runs/<run>/log.jsonl`, and every step closes with a decision record.
+- Sources come from one registry (`domain/pharma/sources.toml`, table in `sources.md`): each task gets the entries
+  for its step and country, and the run report counts sources per registry entry.
 
 **Not in the POC yet** (candidates for later): script-based search and dedup, a screening step,
 estimators split by dossier section, verification after every step, pairwise ranking.
@@ -79,14 +87,16 @@ At most 6 records (plus the pinned slice, if any), so at most 6 candidates. Othe
    ```
    .venv/bin/python scripts/run_report.py
    ```
-   It covers steps and decisions, each task's research calls, rejections grouped by reason, gate failures, model mismatches, a guard stop, search output and estimates. It is saved as `runs/<run_id>/run_report.md`.
+   It covers steps and decisions, each task's research calls, rejections grouped by reason, gate failures, model mismatches, a guard stop, sources by registry, search output, estimates and the language lint count per candidate (details: `scripts/lang_lint.py`). It is saved as `runs/<run_id>/run_report.md`.
 
 Results are in `runs/<run_id>/`:
 - `artifacts/`: `run_spec.json` (including the resolved profile), `all_targets.json`, `unique_targets.json`, `market_context.json`, `estimated_targets.json`, `verified_targets.json`, `release.json`, `release.md`
 - `log.jsonl`: every tool call and every step decision
 - `runs/radar.db`: everything, including cached source texts
 
-To change agent instructions, edit `adapters/agents/*.md` and run `.venv/bin/python scripts/gen_adapters.py`.
+Agent procedures and rules live in `domain/pharma/*.md` (fixed sections, see D33). After changing `sources.toml` or
+`src/radar_mcp/checks.py`, run `.venv/bin/python scripts/gen_domain.py`. To change the subagent bootstrap, edit
+`adapters/agents/*.md` and run `.venv/bin/python scripts/gen_adapters.py`.
 For Codex, `start_run` with `harness: "codex"` generates `.codex/agents/*.toml` and asks for a session restart (D18); set the real Codex models in `[harness.codex]` of `radar.toml` first. Domain rules in `domain/pharma/*.md` are re-read on every `get_task`.
 
 ## Weak spots already found while building
@@ -102,6 +112,7 @@ For Codex, `start_run` with `harness: "codex"` generates `.codex/agents/*.toml` 
 | W7 | Token cost isn't measured | Tool calls per task and their timing are now counted (`run_report.py`); tokens are visible only in the harness |
 | W8 | The low/high scenarios set *all* inputs to their low/high at once (`months_to_peak` inverted: low = slower uptake) | This gives extreme bounds |
 | W9 | Rule-breaking calls are returned as normal results with an `error` field, not MCP errors | Agents may ignore them |
+| W10 | The estimate task's `get_task` grew with the fixed instruction structure, the glossary and the source list | About 54 000 characters (was about 29 000); a harness may truncate large tool results |
 
 ## What to watch during the test run
 
@@ -120,4 +131,7 @@ For Codex, `start_run` with `harness: "codex"` generates `.codex/agents/*.toml` 
 - [ ] Context: does the funnel have a node for every candidate's cohort, or do estimators fall back to typed numbers (`no_node_reason`)?
 - [ ] Estimates: is `development_history` complete? Are sponsor, novelty and Russian trials sourced or honest `unknown`?
 - [ ] Do pinned candidates arrive through their slice, and do search agents pick the right `date_kind`?
+- [ ] Do estimators send small sections without JSON failures, and re-assemble after fixing a section?
+- [ ] Language lint per candidate: how many warnings, and how many are false positives?
+- [ ] Sources by registry: which registry entries were reached, which never?
 - [ ] Is `release.md` understandable to a business reader? Can every statement be traced back through `log.jsonl` and the artifacts?

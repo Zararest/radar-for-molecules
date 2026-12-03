@@ -1,0 +1,366 @@
+# Source registry of the pharma domain. sources.md is generated from this file:
+#   .venv/bin/python scripts/gen_domain.py
+# Fields:
+#   id        short ID used in instructions (T- trials, R- regulators, RU- Russia, PUB- publications)
+#   name      name shown to agents
+#   country   US | JP | CN | RU | GLOBAL (GLOBAL: not tied to one country)
+#   kind      trials | regulatory | russia | publications
+#   provides  dossier sections: events, cohort, regimen, evidence, competition, demand, product
+#   access    server tools, "fetch_source" (any page or PDF) or "browser" (needs a real browser; not available yet)
+#   url       main address
+#   match     optional URL prefixes (host/path, no scheme, no "www.") that identify this source in the cache;
+#             default: the host of url
+#   status    works | blocked | untested; status_note says what was seen
+#   notes     one paragraph for agents (Russian): how to search, what to take, pitfalls
+
+[[source]]
+id = "T-CTG"
+name = "ClinicalTrials.gov"
+country = "GLOBAL"
+kind = "trials"
+provides = ["events", "cohort", "regimen", "evidence"]
+access = ["ctgov_search", "fetch_source"]
+url = "https://clinicaltrials.gov"
+status = "works"
+status_note = "API v2 работает, в ответе есть вторичные номера (secondary IDs)"
+notes = """Основной реестр исследований, в нём есть центры в США, Японии, Китае и других странах. `ctgov_search` в срезе \
+отбирает исследования по дате последнего обновления записи: обновление - ещё не событие, дату события ищи в тексте \
+записи. С `all_trials_of_drug=true` возвращает все исследования препарата без фильтра по датам и странам - для \
+истории разработки и поиска исследований в России. Поле `secondary_ids` - номера того же исследования в других \
+реестрах (jRCT, ChiCTR, EudraCT, коды спонсора)."""
+
+[[source]]
+id = "T-EUCTR"
+name = "EU Clinical Trials Register / CTIS"
+country = "GLOBAL"
+kind = "trials"
+provides = ["events"]
+access = ["fetch_source"]
+url = "https://euclinicaltrials.eu"
+match = ["euclinicaltrials.eu", "clinicaltrialsregister.eu"]
+status = "untested"
+notes = """Европейские исследования для среза GLOBAL. Номер EudraCT часто есть в `secondary_ids` записи \
+ClinicalTrials.gov - сначала проверь там."""
+
+[[source]]
+id = "R-FDA"
+name = "FDA (новости, одобрения, письма)"
+country = "US"
+kind = "regulatory"
+provides = ["events", "evidence"]
+access = ["fetch_source"]
+url = "https://www.fda.gov"
+status = "untested"
+status_note = "API openFDA отвечает 403 из сети сервера; страницы fda.gov через fetch_source не проверялись"
+notes = """Одобрения, новые показания, отказы и отзывы в США. Найди страницу веб-поиском (пресс-релиз FDA, \
+страница одобрения) и загрузи через `fetch_source`. Дата события - дата решения FDA."""
+
+[[source]]
+id = "R-DRUGSFDA"
+name = "Drugs@FDA"
+country = "US"
+kind = "regulatory"
+provides = ["events", "regimen", "evidence"]
+access = ["fetch_source"]
+url = "https://www.accessdata.fda.gov/scripts/cder/daf/"
+match = ["accessdata.fda.gov"]
+status = "untested"
+notes = """База одобренных препаратов FDA: номер заявки (NDA, BLA), даты одобрений, инструкции и письма об одобрении \
+(PDF). Нужна для дат регистрационных событий и схемы применения."""
+
+[[source]]
+id = "R-PURPLE"
+name = "Purple Book"
+country = "US"
+kind = "regulatory"
+provides = ["events", "product"]
+access = ["fetch_source"]
+url = "https://purplebooksearch.fda.gov"
+status = "untested"
+status_note = "Старый путь API отвечает 404; сайт не проверялся"
+notes = """Биопрепараты, одобренные в США: даты одобрения, биоаналоги, сроки эксклюзивности. Используй для \
+биопрепаратов (modality: biologic)."""
+
+[[source]]
+id = "R-DAILYMED"
+name = "DailyMed"
+country = "US"
+kind = "regulatory"
+provides = ["regimen", "evidence"]
+access = ["fetch_source"]
+url = "https://dailymed.nlm.nih.gov"
+status = "works"
+status_note = "API отвечает (JSON)"
+notes = """Инструкции по применению препаратов в США: показания, дозы, формы выпуска, упаковки. Источник для схемы \
+применения и дозы, если российской инструкции нет."""
+
+[[source]]
+id = "T-JRCT"
+name = "jRCT"
+country = "JP"
+kind = "trials"
+provides = ["events", "cohort", "evidence"]
+access = ["browser"]
+url = "https://jrct.niph.go.jp"
+match = ["jrct.niph.go.jp", "jrct.mhlw.go.jp"]
+status = "blocked"
+status_note = "Страница исследования без текста (JavaScript), раньше ошибка 500; страница поиска загружается"
+notes = """Японский реестр исследований. Через `fetch_source` текст карточки обычно не получить. Сначала ищи японские \
+исследования в ClinicalTrials.gov (центры в Японии, номер jRCT в `secondary_ids`). Если карточка недоступна - \
+отметь это в итоге задачи."""
+
+[[source]]
+id = "T-JPRN"
+name = "JPRN / портал NIPH"
+country = "JP"
+kind = "trials"
+provides = ["events"]
+access = ["fetch_source"]
+url = "https://rctportal.niph.go.jp"
+status = "blocked"
+status_note = "Отвечает 403 из сети сервера (защита от ботов); из других сетей работал"
+notes = """Портал японских реестров исследований (jRCT, UMIN и другие). Работает не из всех сетей: при отказе \
+используй ClinicalTrials.gov и сообщения компаний."""
+
+[[source]]
+id = "R-MHLW"
+name = "MHLW"
+country = "JP"
+kind = "regulatory"
+provides = ["events"]
+access = ["fetch_source"]
+url = "https://www.mhlw.go.jp"
+status = "untested"
+notes = """Министерство здравоохранения Японии: решения об одобрении, включение в прейскурант. Часть страниц только \
+на японском - цитируй на языке оригинала."""
+
+[[source]]
+id = "R-PMDA"
+name = "PMDA"
+country = "JP"
+kind = "regulatory"
+provides = ["events", "evidence"]
+access = ["fetch_source"]
+url = "https://www.pmda.go.jp"
+status = "works"
+status_note = "Страницы загружаются"
+notes = """Японский регулятор: списки одобренных препаратов, отчёты экспертизы (PDF, часто на японском, есть \
+английские версии). Дата события - дата одобрения."""
+
+[[source]]
+id = "T-CDE"
+name = "CDE (Center for Drug Evaluation)"
+country = "CN"
+kind = "trials"
+provides = ["events"]
+access = ["browser"]
+url = "https://www.cde.org.cn"
+status = "blocked"
+status_note = "Защита от ботов (ответ 202 с проверкой); нужен браузер"
+notes = """Главный источник по Китаю: регистрация исследований и заявки на регистрацию. Пока недоступен серверу. \
+Используй ClinicalTrials.gov (центры в Китае), сообщения компаний и новости, и пометь в `handoff`, что CDE не \
+проверялся."""
+
+[[source]]
+id = "T-CHICTR"
+name = "ChiCTR"
+country = "CN"
+kind = "trials"
+provides = ["events"]
+access = ["browser"]
+url = "https://www.chictr.org.cn"
+status = "blocked"
+status_note = "Отвечает 405 (защита от ботов), страницы на JavaScript"
+notes = """Дополнительный китайский реестр исследований. Номер ChiCTR часто есть в `secondary_ids` записи \
+ClinicalTrials.gov."""
+
+[[source]]
+id = "R-NMPA"
+name = "NMPA"
+country = "CN"
+kind = "regulatory"
+provides = ["events"]
+access = ["browser"]
+url = "https://www.nmpa.gov.cn"
+status = "blocked"
+status_note = "Отвечает 412 (защита от ботов)"
+notes = """Китайский регулятор: одобрения препаратов. Пока недоступен серверу: ищи сообщения компаний о решении \
+NMPA и загружай их через `fetch_source`."""
+
+[[source]]
+id = "R-EMA"
+name = "EMA"
+country = "GLOBAL"
+kind = "regulatory"
+provides = ["events", "evidence"]
+access = ["fetch_source"]
+url = "https://www.ema.europa.eu"
+status = "untested"
+notes = """Европейский регулятор: решения о регистрации, отчёты экспертизы (EPAR). Для срезов GLOBAL и для \
+клинических доказательств."""
+
+[[source]]
+id = "RU-KR"
+name = "Клинические рекомендации Минздрава (КР)"
+country = "RU"
+kind = "russia"
+provides = ["cohort", "regimen", "competition", "demand"]
+access = ["clinrec_search", "clinrec_read"]
+url = "https://cr.minzdrav.gov.ru"
+match = ["cr.minzdrav.gov.ru", "apicr.minzdrav.gov.ru"]
+status = "works"
+status_note = "JSON API: каталог и полный текст"
+notes = """Бери действующую версию (статус «применяется») для нужной возрастной группы. `clinrec_search` ищет по \
+словам названия или коду МКБ-10; `clinrec_read` без `section` даёт оглавление, с `section` - текст разделов. \
+Отсюда когорта, линии терапии, рекомендованные препараты и дозы, эпидемиология. Для сравнения бери препараты, \
+рекомендованные той же когорте и с той же целью (профилактика и лечение - разные цели). Дата информации - дата \
+утверждения версии."""
+
+[[source]]
+id = "RU-GRLS-SEARCH"
+name = "ГРЛС: поиск препаратов"
+country = "RU"
+kind = "russia"
+provides = ["competition", "product"]
+access = ["grls_search"]
+url = "https://grls.rosminzdrav.ru/GRLS.aspx"
+match = ["grls.rosminzdrav.ru/grls.aspx", "grls.minzdrav.gov.ru/grls.aspx"]
+status = "works"
+status_note = "Поиск по МНН, затем по торговому наименованию"
+notes = """Какие препараты с этим МНН или торговым наименованием зарегистрированы в России: держатель РУ, номер и \
+дата РУ, статус, ссылка на карточку. Основа для `russia_alternatives` и портфеля разработчика в РФ."""
+
+[[source]]
+id = "RU-GRLS-CARD"
+name = "ГРЛС: карточка регистрационного удостоверения"
+country = "RU"
+kind = "russia"
+provides = ["regimen", "demand", "product"]
+access = ["grls_card"]
+url = "https://grls.rosminzdrav.ru/Grls_View_v2.aspx"
+match = ["grls.rosminzdrav.ru/grls_view", "grls.minzdrav.gov.ru/grls_view"]
+status = "works"
+status_note = "Держатель, МНН, формы, дозировки, упаковки"
+notes = """Карточка РУ: формы выпуска, дозировки, упаковки, площадки производства, АТХ, наличие в ЖНВЛП. Отсюда \
+размер упаковки для `packs_per_month`. Дата информации - дата регистрации или переоформления РУ."""
+
+[[source]]
+id = "RU-PRICES"
+name = "ГРЛС: предельные отпускные цены (ЖНВЛП)"
+country = "RU"
+kind = "russia"
+provides = ["demand", "product"]
+access = ["price_limits"]
+url = "https://pots.minzdrav.gov.ru/public_price_limits"
+match = ["pots.minzdrav.gov.ru"]
+status = "works"
+status_note = "Цена без НДС, номер РУ, держатель, дата регистрации цены"
+notes = """Зарегистрированная предельная цена (руб. без НДС) по МНН, торговому наименованию или номеру РУ. Источник \
+для `price_rub`: цитируй строку «Предельная цена руб. без НДС: ...». Цены есть только у препаратов из перечня \
+ЖНВЛП; если не нашлось - это не ошибка, отметь в `data_gaps`. Дата информации - дата регистрации цены."""
+
+[[source]]
+id = "RU-GRLS-TRIALS"
+name = "ГРЛС: реестр разрешённых клинических исследований"
+country = "RU"
+kind = "russia"
+provides = ["evidence", "product"]
+access = ["fetch_source"]
+url = "https://grls.rosminzdrav.ru/CIPermitionReg.aspx"
+match = ["grls.rosminzdrav.ru/cipermitionreg", "grls.minzdrav.gov.ru/cipermitionreg"]
+status = "untested"
+notes = """Разрешения на клинические исследования в России - для `russian_trials`. Дополнительно проверь \
+`ctgov_search` с `all_trials_of_drug=true`: страна Россия в списке центров."""
+
+[[source]]
+id = "RU-ROSSTAT"
+name = "Росстат"
+country = "RU"
+kind = "russia"
+provides = ["demand"]
+access = ["fetch_source"]
+url = "https://rosstat.gov.ru"
+status = "works"
+status_note = "Страницы загружаются; таблицы нужно разбирать вручную"
+notes = """Заболеваемость и население. Дата информации - год, к которому относятся данные (не год публикации)."""
+
+[[source]]
+id = "RU-EMISS"
+name = "ЕМИСС (fedstat.ru)"
+country = "RU"
+kind = "russia"
+provides = ["demand"]
+access = ["fetch_source"]
+url = "https://www.fedstat.ru"
+status = "works"
+status_note = "Страницы загружаются; таблицы нужно разбирать вручную"
+notes = """Государственная статистика по показателям здравоохранения: заболеваемость, число пациентов на учёте. \
+Дата информации - год показателя."""
+
+[[source]]
+id = "RU-ONCO"
+name = "Раковый регистр (glavonco.ru, сборники МНИОИ им. Герцена)"
+country = "RU"
+kind = "russia"
+provides = ["cohort", "demand"]
+access = ["fetch_source"]
+url = "https://glavonco.ru"
+match = ["glavonco.ru", "oncology-association.ru"]
+status = "works"
+status_note = "Сайт загружается; отчёты в PDF (текст извлекается, метки страниц «[стр. N]»)"
+notes = """Состояние онкологической помощи: заболеваемость, распределение по стадиям, число пациентов на учёте. \
+Для онкологии - главный источник узлов воронки. Цитируй с номером страницы; дата информации - год данных."""
+
+[[source]]
+id = "RU-PROC"
+name = "Госзакупки (zakupki.gov.ru)"
+country = "RU"
+kind = "russia"
+provides = ["demand"]
+access = ["fetch_source"]
+url = "https://zakupki.gov.ru"
+status = "works"
+status_note = "Поиск по МНН отдаётся сервером (без JavaScript)"
+notes = """Закупки препарата и аналогов: число закупок, объёмы, цены контрактов. Помогает проверить спрос и \
+фактическую цену. Дата информации - дата контракта или период выборки."""
+
+[[source]]
+id = "RU-PATENT"
+name = "Роспатент (new.fips.ru)"
+country = "RU"
+kind = "russia"
+provides = ["product"]
+access = ["fetch_source"]
+url = "https://new.fips.ru"
+match = ["new.fips.ru", "fips.ru"]
+status = "works"
+status_note = "Работает по номеру патента; поиск не проверялся"
+notes = """Полный текст патента, даты, срок действия. Номер патента найди веб-поиском или в сообщениях компании, \
+затем загрузи страницу патента по номеру."""
+
+[[source]]
+id = "RU-EAPO"
+name = "ЕАПВ (Евразийское патентное ведомство)"
+country = "RU"
+kind = "russia"
+provides = ["product"]
+access = ["fetch_source"]
+url = "https://www.eapo.org"
+status = "blocked"
+status_note = "Страница публикаций почти пустая"
+notes = """Евразийские патенты (действуют в России). Пока без данных через сервер: при необходимости отметь пробел \
+в `data_gaps`."""
+
+[[source]]
+id = "PUB-EPMC"
+name = "Europe PMC (публикации)"
+country = "GLOBAL"
+kind = "publications"
+provides = ["events", "evidence", "demand"]
+access = ["pubs_search"]
+url = "https://europepmc.org"
+match = ["europepmc.org", "ebi.ac.uk/europepmc"]
+status = "works"
+status_note = "REST API (JSON) с аннотациями"
+notes = """Публикации результатов исследований (PubMed и другие) с аннотациями. Дополняют записи реестров: \
+результаты, безопасность, время на терапии, эпидемиология. Дата информации - дата публикации."""

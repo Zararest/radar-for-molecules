@@ -7,12 +7,14 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import adapters, market, registries, sources
+from pydantic import ValidationError
+
+from . import adapters, language, market, registries, source_registry, sources
 from .config import AGENT_STEPS, Config, spawn_spec
 from .report import render_release
 from .schemas import (
-    EVENT_DATE_KINDS, STEPS, ClusterIn, EstimateIn, Evidence, MarketContextIn, MarketInputs, PopulationInput,
-    ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn,
+    ESTIMATE_SECTIONS, EVENT_DATE_KINDS, STEPS, ClusterIn, EstimateIn, Evidence, MarketContextIn, MarketInputs,
+    PopulationInput, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn,
 )
 from .store import ARTIFACT_NAMES, GateError, Store
 
@@ -24,13 +26,13 @@ OUTPUT_SCHEMAS = {
     "search": TargetRecordIn,
     "dedup": ClusterIn,
     "context": MarketContextIn,
-    "estimate": EstimateIn,
     "verify": VerdictIn,
 }
 # Research calls are counted per task for the run report. Nothing is limited (D17): run 1 showed that
 # hard call limits blocked agents from handing in their work.
 NOT_COUNTED_TOOLS = {"get_task", "get_item", "complete_task", "add_target_record", "submit_clusters",
-                     "submit_context", "submit_market", "submit_estimate", "submit_verdict"}
+                     "submit_context", "submit_market", "submit_estimate_section", "submit_estimate",
+                     "submit_verdict"}
 STEP_TOOLS = {
     "search": ["ctgov_search", "pubs_search", "fetch_source", "read_source", "find_in_source", "add_target_record",
                "complete_task"],
@@ -39,7 +41,7 @@ STEP_TOOLS = {
                 "fetch_source", "read_source", "find_in_source", "submit_context", "complete_task"],
     "estimate": ["get_item", "read_source", "find_in_source", "fetch_source", "ctgov_search", "clinrec_search",
                  "clinrec_read", "price_limits", "grls_search", "grls_card", "pubs_search", "submit_market",
-                 "submit_estimate", "complete_task"],
+                 "submit_estimate_section", "submit_estimate", "complete_task"],
     "verify": ["get_item", "read_source", "find_in_source", "submit_verdict", "complete_task"],
 }
 # A market with one of these at 0 (base) is not estimated: allowed only with market_not_estimated_reason (B6).
@@ -53,6 +55,18 @@ ESTIMATE_TEXT_FIELDS = ["regimen", "clinical_evidence", "comparability", "patent
 CONTEXT_VIEW_KEYS = ("disease", "funnel", "guideline", "reimbursement")
 
 
+def _schema(model) -> dict:
+    """JSON schema without pydantic's generated titles (they repeat the field names), to keep get_task small."""
+    def strip(node, in_properties=False):
+        if isinstance(node, dict):
+            return {k: strip(v, k == "properties") for k, v in node.items()
+                    if in_properties or not (k == "title" and isinstance(v, str))}
+        if isinstance(node, list):
+            return [strip(v) for v in node]
+        return node
+    return strip(model.model_json_schema())
+
+
 def _in_period(date: str, start: str, end: str) -> bool:
     n = len(date)
     return start[:n] <= date <= end[:n]
@@ -62,6 +76,7 @@ class Radar:
     def __init__(self, runs_dir: Path, domain_root: Path, config: Config, project_root: Path | None = None):
         self.store = Store(runs_dir)
         self.domain_root = domain_root
+        self._domain_cache: dict[tuple[str, str], object] = {}
         self.config = config
         # Where adapters/agents/ and the harness agent folders live. None (tests) skips the adapter preflight.
         self.project_root = project_root
@@ -144,11 +159,34 @@ class Radar:
                 errors.append(err)
         return errors
 
+    def _domain(self, run_id: str) -> str:
+        return self.store.spec(run_id).get("domain", "pharma")
+
+    def _registry(self, run_id: str) -> list[source_registry.Source]:
+        """The domain's source registry (empty if the domain has none)."""
+        key = (self._domain(run_id), "sources")
+        if key not in self._domain_cache:
+            path = self.domain_root / key[0] / "sources.toml"
+            self._domain_cache[key] = source_registry.load(path) if path.exists() else []
+        return self._domain_cache[key]
+
+    def _glossary(self, run_id: str) -> language.Glossary:
+        key = (self._domain(run_id), "glossary")
+        if key not in self._domain_cache:
+            self._domain_cache[key] = language.load_glossary(self.domain_root / key[0] / "glossary.md")
+        return self._domain_cache[key]
+
+    def _lint(self, run_id: str, texts: list[tuple[str, str]], candidate: dict | None = None,
+              estimate: dict | None = None) -> dict:
+        """Language lint of Russian free text (F4): a warning, never a refusal."""
+        allowed = language.allowed_for(candidate, estimate, self._context(run_id),
+                                       [s.name for s in self._registry(run_id)])
+        return language.lint(texts, allowed, self._glossary(run_id))
+
     def _brief(self, run_id: str, step: str) -> str:
-        domain = self.store.spec(run_id).get("domain", "pharma")
-        folder = self.domain_root / domain
+        folder = self.domain_root / self._domain(run_id)
         parts = []
-        for name in ("common.md", f"{step}.md"):
+        for name in ("common.md", f"{step}.md", "glossary.md"):
             path = folder / name
             if path.exists():
                 parts.append(path.read_text(encoding="utf-8"))
@@ -464,9 +502,14 @@ class Radar:
             out["warnings"] = warnings
         if step == "search":
             out["max_records"] = payload["max_records"]
+        if step == "estimate":  # one schema per section (submit_estimate_section); submit_market has its own
+            schema = {name: _schema(m) for name, m in ESTIMATE_SECTIONS.items()}
+        else:
+            schema = _schema(OUTPUT_SCHEMAS[step])
         return out | {
             "brief": self._brief(run_id, step), "input": data,
-            "output_schema": OUTPUT_SCHEMAS[step].model_json_schema(), "allowed_tools": STEP_TOOLS[step],
+            "sources": source_registry.for_task(self._registry(run_id), step, payload.get("country")),
+            "output_schema": schema, "allowed_tools": STEP_TOOLS[step],
         }
 
     def _model_check(self, run_id: str, spec: dict, task_id: str, step: str, agent_model: str) -> list[str]:
@@ -508,7 +551,10 @@ class Radar:
             context = self._context(run_id)
             return {"candidate": candidate, "sources_from_search": self._source_titles(run_id, candidate),
                     "market_context": {k: v for k, v in context.items() if k not in ("record_id", "task_id")}
-                    if context else None}
+                    if context else None,
+                    "estimate_sections_saved": sorted(self._sections(run_id, unique_id)),
+                    "market_saved": unique_id in self._by_unique(run_id, "market"),
+                    "estimate_assembled": unique_id in self._by_unique(run_id, "estimate")}
         estimate = self._by_unique(run_id, "estimate")[unique_id]
         view = {k: v for k, v in estimate.items() if k != "reasoning"}  # isolation: no author reasoning
         view["market"] = market.summary(estimate["market"])
@@ -535,8 +581,8 @@ class Radar:
         """Deterministic part of verification: is everything present and traceable?"""
         checks = []
 
-        def add(name: str, passed: bool, detail) -> None:
-            checks.append({"check": name, "passed": passed, "detail": detail})
+        def add(name: str, passed: bool, detail, blocking: bool = True) -> None:
+            checks.append({"check": name, "passed": passed, "detail": detail, "blocking": blocking})
 
         bad_quotes = []
         for owner, evidence in [("estimate", estimate["evidence"])] + [
@@ -567,6 +613,15 @@ class Radar:
             f"{len(estimate['data_gaps'])} data gaps listed")
         no_date = [r["record_id"] for r in candidate["records"] if not r.get("event_date")]
         add("every found record has an event date", not no_date, no_date or "ok")
+        undated = [f"evidence[{i}]" for i, ev in enumerate(estimate["evidence"])
+                   if not ev.get("info_date") and not ev.get("info_date_unknown")]
+        add("every estimate evidence has the date of its information", not undated, undated or "ok")
+        texts = language.estimate_texts(estimate)
+        for r in candidate["records"]:
+            texts += language.record_texts(r)
+        lint = self._lint(run_id, texts, candidate, estimate)
+        add("language: Russian free text (warning, not blocking)", lint["count"] == 0,
+            lint if lint["count"] else "ok", blocking=False)
         return checks
 
     def complete_task(self, task_id: str, summary: str) -> dict:
@@ -786,7 +841,13 @@ class Radar:
             return {"accepted": False, "errors": errors}
         rid = self.store.add_record(run_id, "target", "TR", task_id, None,
                                     record.model_dump() | {"pinned": bool(p.get("pinned"))})
-        return {"accepted": True, "record_id": rid}
+        out = {"accepted": True, "record_id": rid}
+        lint = self._lint(run_id, language.record_texts(record.model_dump()),
+                          {"canonical_name": record.drug_name, "aliases": [], "records": [record.model_dump()]})
+        if lint["count"]:
+            out["language_warnings"] = lint | {"note": "indication and population are written in Russian; the "
+                                                       "original wording stays in the evidence quotes."}
+        return out
 
     def get_records(self, record_ids: list[str]) -> dict:
         run_id = self._run()
@@ -948,44 +1009,119 @@ class Radar:
             out["note"] = "Market not estimated: the estimate for this candidate must be 'deprioritize'."
         return out
 
-    def submit_estimate(self, task_id: str, estimate: EstimateIn) -> dict:
+    def _sections(self, run_id: str, unique_id: str) -> dict[str, dict]:
+        """Saved estimate sections of a candidate, by section name."""
+        return {r["section"]: r for r in self.store.records(run_id, "estimate_section") if r["unique_id"] == unique_id}
+
+    def _section_errors(self, run_id: str, section: str, data) -> list[str]:
+        """Checks of one estimate section against the cache. `data` is a section model or the assembled estimate."""
+        errors: list[str] = []
+        if section == "cohort":
+            g = data.guideline_ref
+            errors += self._source_errors(run_id, [("guideline_ref", g.source_id if g else None)])
+        elif section == "evidence":
+            errors += self._evidence_errors(run_id, data.evidence)
+            errors += [f"evidence[{i}]: give info_date (the date the information refers to: guideline version, "
+                       "statistics year, price registration, publication) or info_date_unknown: true."
+                       for i, ev in enumerate(data.evidence) if not ev.info_date and not ev.info_date_unknown]
+            errors += self._source_errors(run_id, [(f"development_history[{i}]", h.source_id)
+                                                   for i, h in enumerate(data.development_history)])
+            for i, h in enumerate(data.development_history):
+                src = self.store.source(run_id, h.source_id)
+                if src and h.registry_id and not sources.quote_in_text(h.registry_id, src["text"]):
+                    errors.append(f"development_history[{i}]: registry_id {h.registry_id} does not appear in "
+                                  f"{h.source_id}.")
+        elif section == "competition":
+            refs = [(f"competitors[{i}]", c.source_id) for i, c in enumerate(data.competitors)]
+            refs += [(f"russia_alternatives[{i}]", a.source_id) for i, a in enumerate(data.russia_alternatives)]
+            errors += self._source_errors(run_id, refs)
+        elif section == "product":
+            refs = [("sponsor_russia", data.sponsor_russia.source_id), ("novelty", data.novelty.source_id)]
+            refs += [("sponsor_portfolio_russia", sid) for sid in data.sponsor_portfolio_russia.source_ids]
+            refs += [("russian_trials", sid) for sid in data.russian_trials.source_ids]
+            if data.reimbursement:
+                refs.append(("reimbursement", data.reimbursement.source_id))
+            errors += self._source_errors(run_id, refs)
+            ly = data.launch_year
+            if ly:
+                err = self._quote_error(run_id, ly.source_id, ly.quote, "launch_year")
+                if err:
+                    errors.append(err)
+                elif not ly.is_assumption and not re.search(rf"(?<!\d){ly.value}(?!\d)", ly.quote):  # exact year
+                    errors.append(f"launch_year: {ly.value} is not stated in the quote. Quote the text with the year, "
+                                  "or set is_assumption: true and explain in note how the year was derived.")
+        elif section == "decision":
+            errors += self._handoff_errors(run_id, data.handoff)
+        return errors
+
+    @staticmethod
+    def _deprioritize_error(unique_id: str, saved_market: dict | None, recommendation: str) -> list[str]:
+        reason = (saved_market or {}).get("market_not_estimated_reason")
+        if reason and recommendation != "deprioritize":
+            return [f"The market of {unique_id} was not estimated ({reason}), so the recommendation must be "
+                    "'deprioritize'. Estimate the market with submit_market or change the recommendation."]
+        return []
+
+    def submit_estimate_section(self, task_id: str, unique_id: str, section: str, data: dict) -> dict:
+        """Save one section of a candidate's estimate (B8). Resubmitting a section replaces it and un-assembles
+        the estimate, so submit_estimate must be called again."""
         run_id = self._run()
         task = self._task_for_step(run_id, task_id, "estimate")
-        if estimate.unique_id not in task["payload"]["unique_ids"]:
-            return {"accepted": False, "errors": [f"{estimate.unique_id} is not assigned to {task_id}."]}
-        saved = self._by_unique(run_id, "market").get(estimate.unique_id)
-        if not saved:
-            return {"accepted": False, "errors": [f"No market inputs for {estimate.unique_id}: "
-                                                  "call submit_market first."]}
-        errors = self._evidence_errors(run_id, estimate.evidence) + self._handoff_errors(run_id, estimate.handoff)
-        refs = [(f"competitors[{i}]", c.source_id) for i, c in enumerate(estimate.competitors)]
-        refs += [(f"russia_alternatives[{i}]", a.source_id) for i, a in enumerate(estimate.russia_alternatives)]
-        refs += [(f"development_history[{i}]", h.source_id) for i, h in enumerate(estimate.development_history)]
-        refs += [("sponsor_russia", estimate.sponsor_russia.source_id), ("novelty", estimate.novelty.source_id)]
-        refs += [("sponsor_portfolio_russia", sid) for sid in estimate.sponsor_portfolio_russia.source_ids]
-        refs += [("russian_trials", sid) for sid in estimate.russian_trials.source_ids]
-        if estimate.reimbursement:
-            refs.append(("reimbursement", estimate.reimbursement.source_id))
-        errors += self._source_errors(run_id, refs)
-        for i, h in enumerate(estimate.development_history):
-            src = self.store.source(run_id, h.source_id)
-            if src and h.registry_id and not sources.quote_in_text(h.registry_id, src["text"]):
-                errors.append(f"development_history[{i}]: registry_id {h.registry_id} does not appear in "
-                              f"{h.source_id}.")
-        ly = estimate.launch_year
-        if ly:
-            err = self._quote_error(run_id, ly.source_id, ly.quote, "launch_year")
-            if err:
-                errors.append(err)
-            elif not ly.is_assumption and not re.search(rf"(?<!\d){ly.value}(?!\d)", ly.quote):  # exact year
-                errors.append(f"launch_year: {ly.value} is not stated in the quote. Quote the text with the year, or "
-                              "set is_assumption: true and explain in note how the year was derived.")
-        reason = saved.get("market_not_estimated_reason")
-        if reason and estimate.recommendation != "deprioritize":
-            errors.append(f"The market of {estimate.unique_id} was not estimated ({reason}), so the recommendation "
-                          "must be 'deprioritize'. Estimate the market with submit_market or change the recommendation.")
+        if unique_id not in task["payload"]["unique_ids"]:
+            return {"accepted": False, "errors": [f"{unique_id} is not assigned to {task_id}."]}
+        if section not in ESTIMATE_SECTIONS:
+            return {"accepted": False, "errors": [f"Unknown section '{section}'. Sections: {list(ESTIMATE_SECTIONS)}."]}
+        try:
+            model = ESTIMATE_SECTIONS[section].model_validate(data)
+        except ValidationError as e:
+            return {"accepted": False, "errors": [f"{section}.{'.'.join(str(x) for x in err['loc'])}: {err['msg']}"
+                                                  if err["loc"] else f"{section}: {err['msg']}" for err in e.errors()]}
+        errors = self._section_errors(run_id, section, model)
+        if section == "decision":
+            errors += self._deprioritize_error(unique_id, self._by_unique(run_id, "market").get(unique_id),
+                                               model.recommendation)
         if errors:
             return {"accepted": False, "errors": errors}
+        self.store.add_record(run_id, "estimate_section", "ES", task_id, f"{unique_id}:{section}",
+                              {"unique_id": unique_id, "section": section, "data": model.model_dump()}, replace=True)
+        unassembled = self.store.supersede(run_id, "estimate", unique_id)
+        missing = [s for s in ESTIMATE_SECTIONS if s not in self._sections(run_id, unique_id)]
+        out = {"accepted": True, "unique_id": unique_id, "section": section, "sections_missing": missing,
+               "next": (f"Submit the missing sections: {missing}." if missing else
+                        "All sections saved: call submit_estimate(task_id, unique_id) to assemble and check the "
+                        "estimate.")}
+        if unassembled:
+            out["note"] = "The assembled estimate was replaced by this change: call submit_estimate again."
+        candidate = self._candidate_view(run_id, unique_id)
+        lint = self._lint(run_id, language.estimate_texts(model.model_dump()), candidate, model.model_dump())
+        if lint["count"]:
+            out["language_warnings"] = lint
+        return out
+
+    def submit_estimate(self, task_id: str, unique_id: str) -> dict:
+        """Assemble the saved sections and market inputs of one candidate, check the whole and store the estimate."""
+        run_id = self._run()
+        task = self._task_for_step(run_id, task_id, "estimate")
+        if unique_id not in task["payload"]["unique_ids"]:
+            return {"accepted": False, "errors": [f"{unique_id} is not assigned to {task_id}."]}
+        saved = self._by_unique(run_id, "market").get(unique_id)
+        errors = [] if saved else [f"No market inputs for {unique_id}: call submit_market first."]
+        sections = self._sections(run_id, unique_id)
+        missing = [s for s in ESTIMATE_SECTIONS if s not in sections]
+        if missing:
+            errors.append(f"Sections not submitted for {unique_id}: {missing}. Use submit_estimate_section.")
+        if errors:
+            return {"accepted": False, "errors": errors}
+        merged = {"unique_id": unique_id}
+        for name in ESTIMATE_SECTIONS:
+            merged |= sections[name]["data"]
+        estimate = EstimateIn.model_validate(merged)
+        for name in ESTIMATE_SECTIONS:
+            errors += self._section_errors(run_id, name, estimate)
+        errors += self._deprioritize_error(unique_id, saved, estimate.recommendation)
+        if errors:
+            return {"accepted": False, "errors": errors}
+        reason = saved.get("market_not_estimated_reason")
         inputs = MarketInputs.model_validate(saved["market_inputs"])
         data = {**estimate.model_dump(), "market_inputs": inputs.model_dump(), "market_not_estimated_reason": reason}
         if data["reimbursement"] is None:  # default: the run's market context
@@ -993,7 +1129,7 @@ class Radar:
             data["reimbursement"] = ctx["reimbursement"] if ctx else None
             data["reimbursement_from_context"] = True
         data["market"] = self._market(run_id, inputs)
-        rid = self.store.add_record(run_id, "estimate", "E", task_id, estimate.unique_id, data, replace=True)
+        rid = self.store.add_record(run_id, "estimate", "E", task_id, unique_id, data, replace=True)
         return {"accepted": True, "record_id": rid, "market": market.summary(data["market"])}
 
     # ------------------------------------------------------------------ step: verify
@@ -1005,7 +1141,7 @@ class Radar:
         estimate = self._by_unique(run_id, "estimate")[verdict.unique_id]
         failed = [c["check"] for c in self.completeness_checks(run_id, estimate,
                                                                self._candidate_view(run_id, verdict.unique_id))
-                  if not c["passed"]]
+                  if not c["passed"] and c["blocking"]]
         if failed and verdict.status == "complete":
             return {"accepted": False, "errors": [f"Automatic checks failed ({failed}), so status must be "
                                                   "'incomplete' with these gaps listed in 'missing'."]}

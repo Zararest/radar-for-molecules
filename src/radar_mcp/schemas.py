@@ -69,13 +69,25 @@ class SearchTaskIn(BaseModel):
     focus: str = Field(min_length=3, description="Что именно ищет агент в этом срезе")
     period_from: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     period_to: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
-    sources_hint: list[str] = Field(default_factory=list, description="Реестры/регуляторы для этого среза")
+    sources_hint: list[str] = Field(default_factory=list, description="Реестры и регуляторы для этого среза: ID из реестра источников (sources.md)")
 
 
 class Evidence(BaseModel):
-    claim: str = Field(min_length=5, description="Утверждение")
+    claim: str = Field(min_length=5, description="Утверждение (по-русски)")
     source_id: str = Field(description="ID источника из кэша сервера (S-xxxx)")
-    quote: str = Field(min_length=10, description="Дословная цитата из источника, подтверждающая утверждение")
+    quote: str = Field(min_length=10, description="Дословная цитата из источника, подтверждающая утверждение "
+                       "(на языке источника)")
+    info_date: str | None = Field(default=None, pattern=DATE_PATTERN, description=(
+        "Дата, к которой относится информация (YYYY, YYYY-MM или YYYY-MM-DD): версия рекомендации, год статистики, "
+        "дата регистрации цены, дата публикации. В оценке обязательна, если в источнике есть дата"))
+    info_date_unknown: bool = Field(default=False, description="true, если в источнике нет даты информации "
+                                    "(только тогда info_date может быть пустой в оценке)")
+
+    @model_validator(mode="after")
+    def _date(self) -> "Evidence":
+        if self.info_date and self.info_date_unknown:
+            raise ValueError("give info_date or info_date_unknown: true, not both")
+        return self
 
 
 class SourceNote(BaseModel):
@@ -443,21 +455,47 @@ class SourcedText(BaseModel):
         return self
 
 
-class EstimateIn(BaseModel):
-    """Estimator output for one unique target -> estimated_targets. Market inputs go separately (submit_market)."""
+class GuidelineCite(BaseModel):
+    """The clinical guideline a cohort is taken from."""
 
-    unique_id: str
+    clinrec_id: str = Field(min_length=1, description="ID клинической рекомендации, например '295_4'")
+    version: str | None = Field(default=None, description="Версия рекомендации")
+    source_id: str = Field(description="source_id рекомендации в кэше (из clinrec_read)")
+
+
+# ---------------------------------------------------------------- estimate sections (B8)
+# An estimate is submitted section by section (submit_estimate_section), then assembled (submit_estimate).
+class EstimateCohortIn(BaseModel):
+    """Section 'cohort': who the candidate is for and how it is used."""
+
     cohort: Cohort
     regimen: str = Field(description="Как применяют препарат и с чем сравнивают")
+    guideline_ref: GuidelineCite | None = Field(
+        default=None, description="Клиническая рекомендация, по которой описана когорта; null - если её нет "
+        "(тогда пробел в data_gaps)")
+
+
+class EstimateEvidenceIn(BaseModel):
+    """Section 'evidence': clinical data and development history."""
+
     clinical_evidence: str = Field(description="Эффект и безопасность; дизайн, размер, конечные точки")
+    comparability: str = Field(description="Сопоставимы ли группы, конечные точки и сроки наблюдения")
     development_history: list[TrialHistoryItem] = Field(
         min_length=1, description="Все исследования молекулы: фаза, статус, страны, даты, результаты")
-    comparability: str = Field(description="Сопоставимы ли группы, конечные точки и сроки наблюдения")
+    evidence: list[Evidence] = Field(min_length=1, description="Подтверждения ключевых утверждений досье; у каждого "
+                                     "info_date или info_date_unknown: true")
+
+
+class EstimateCompetitionIn(BaseModel):
+    """Section 'competition': competitors and Russian alternatives."""
+
     competitors: list[Competitor] = Field(default_factory=list)
     russia_alternatives: list[RussianAlternative] = Field(default_factory=list)
-    launch_year: LaunchYear | None = Field(
-        default=None, description="Год запуска: источник с цитатой, где стоит год, или допущение с объяснением")
-    patents_rights: str = Field(description="Кому принадлежат права, патенты, территория")
+
+
+class EstimateProductIn(BaseModel):
+    """Section 'product': sponsor, novelty, reimbursement, Russian trials, rights, launch year."""
+
     sponsor_russia: SponsorRussia = Field(description="Присутствие разработчика (владельца прав) в РФ")
     sponsor_portfolio_russia: SourcedText = Field(
         description="Зарегистрированные в ГРЛС препараты разработчика той же группы")
@@ -465,14 +503,38 @@ class EstimateIn(BaseModel):
     reimbursement: Reimbursement | None = Field(
         default=None, description="Возмещение для когорты кандидата; пусто - берётся из контекста рынка")
     russian_trials: SourcedText = Field(description="Исследования молекулы в России")
+    patents_rights: str = Field(description="Кому принадлежат права, патенты, территория")
+    launch_year: LaunchYear | None = Field(
+        default=None, description="Год запуска: источник с цитатой, где стоит год, или допущение с объяснением")
+
+
+class EstimateDecisionIn(BaseModel):
+    """Section 'decision': recommendation, gaps and the handoff."""
+
     recommendation: Literal["develop", "license", "manufacture", "watch", "deprioritize"]
     main_reason: str = Field(min_length=5)
     main_risk: str = Field(min_length=5)
     revisit_condition: str = Field(min_length=5)
     data_gaps: list[str] = Field(default_factory=list)
-    evidence: list[Evidence] = Field(min_length=1)
     reasoning: str = Field(min_length=10)
     handoff: Handoff
+
+
+ESTIMATE_SECTIONS: dict[str, type[BaseModel]] = {
+    "cohort": EstimateCohortIn,
+    "evidence": EstimateEvidenceIn,
+    "competition": EstimateCompetitionIn,
+    "product": EstimateProductIn,
+    "decision": EstimateDecisionIn,
+}
+EstimateSection = Literal["cohort", "evidence", "competition", "product", "decision"]
+
+
+class EstimateIn(EstimateCohortIn, EstimateEvidenceIn, EstimateCompetitionIn, EstimateProductIn, EstimateDecisionIn):
+    """The assembled estimate for one unique target -> estimated_targets: every section plus unique_id.
+    Market inputs are saved separately (submit_market)."""
+
+    unique_id: str
 
 
 class ChecklistItem(BaseModel):

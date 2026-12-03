@@ -237,6 +237,13 @@ class Store:
             raise
         return ids
 
+    def supersede(self, run_id: str, kind: str, ref: str) -> int:
+        """Mark the current records of a kind and ref as superseded. Returns how many were."""
+        cur = self.db.execute("UPDATE records SET superseded_at=? WHERE run_id=? AND kind=? AND ref=? "
+                              "AND superseded_at IS NULL", (now(), run_id, kind, ref))
+        self.db.commit()
+        return cur.rowcount
+
     def records(self, run_id: str, kind: str) -> list[dict]:
         """Current (not superseded) records of a kind."""
         rows = self.db.execute(

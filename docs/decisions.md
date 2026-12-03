@@ -242,6 +242,39 @@ Each search record states `date_kind`; the server refuses a kind that doesn't fi
 - A slice may have country `GLOBAL` (trials not tied to US/JP/CN or without sites); its records may have `country: null` with `country_note`. The coverage gate still needs a slice per run country.
 - Run comments go only to the main agent and the final step; research agents no longer receive them.
 
+## D32. Source registry
+
+`domain/pharma/sources.toml` lists every data source: ID, name, country (US/JP/CN/RU/GLOBAL), kind (trials, regulatory, russia, publications), dossier sections it feeds, access (server tool, `fetch_source` or `browser`), URL and URL prefixes, status (works / blocked / untested, from live probes) and a Russian paragraph for agents. `sources.md` is generated from it (`scripts/gen_domain.py`, `--check` in tests). `get_task` returns the entries relevant to the task (`sources`): by the step's source kinds (dedup and verify get none) and, for a country slice, that country plus GLOBAL. `run_report.py` counts cached and cited sources per registry entry by URL prefix and lists the entries a run never reached.
+
+## D33. Fixed structure of the instruction files
+
+Every `domain/pharma/*.md` step file has the same sections in the same order: Цель; Вход и выход; Порядок работы; Правила (each rule marked **Обязательно** / **Желательно** / **Можно**); Источники (registry IDs); Поля (field | what to write | where from | if no data); Что проверяет сервер; Пояснения (optional); Знания специалистов. A test checks the order and the markers. The procedure lives only in the domain files: `adapters/agents/*.md` keep the role, the `get_task` bootstrap and the last-message format. The main-agent skill stays a runbook with the same rule markers.
+
+"Что проверяет сервер" is generated from `src/radar_mcp/checks.py` (check, what to do when refused). A test extracts every refusal and warning message of the agent-facing engine code and the schema validators and requires each to match an entry, and every entry to match a message.
+
+## D34. Estimates are submitted by section
+
+`submit_estimate_section(task_id, unique_id, section, data)` saves one of five sections, each validated on its own (schema and cache checks): `cohort` (cohort, regimen, guideline_ref), `evidence` (clinical_evidence, comparability, development_history, evidence), `competition`, `product` (sponsor, portfolio, novelty, reimbursement, Russian trials, patents, launch year), `decision` (recommendation, reasons, gaps, reasoning, handoff). `submit_estimate(task_id, unique_id)` assembles the saved sections and market inputs, re-runs every check and stores the estimate. Resubmitting a section replaces it and supersedes the assembled estimate, so the agent must assemble again. The old one-shot `submit_estimate(task_id, estimate)` is gone (one path).
+
+**Why:** large single submissions failed JSON parsing in two runs; small flat calls also localize a refusal to one section.
+
+## D35. Date of the information and the dossier map
+
+`Evidence` has `info_date` (the date the information refers to: guideline version, statistics year, price registration, publication) and `info_date_unknown`. Required in estimate evidence (one of the two); optional in search records. The estimate instructions open with the dossier map: section → inputs (registry IDs) → result → fields and submission section. The cohort section can cite the guideline it follows (`guideline_ref`).
+
+## D36. Russian language rules, glossary and lint
+
+- `common.md`: all free text in Russian; names, codes, genes and registry IDs as in the source; no source IDs in prose; quotes in the source's language; short sentences, active voice, no officialese; a table of bad → good phrasings.
+- `glossary.md`: English term → abbreviation → Russian term → Russian abbreviation, a parsable Markdown table owned by the specialists. It is appended to every task's brief.
+- Search records keep `indication` and `population` in Russian; the original wording stays in the quotes.
+- `language.py` lints Russian free text (estimates, market context, records' indication and population): Latin words that are not names, codes, genes, units, INN-like drug names or glossary terms kept in Latin; English abbreviations where the glossary has a Russian one; source IDs in prose. It is a warning, never a refusal: `language_warnings` in submission responses, a non-blocking item in the verifier's `automatic_checks` (`blocking: false`), a count per candidate in `run_report.py`, details in `scripts/lang_lint.py`.
+
+**Why:** releases mixed Russian and English terms and raw English text; measuring false positives comes before any refusal.
+
+## D37. No references to outside material in the repository
+
+Instructions, skills, code and docs are self-contained. A test fails if a tracked file contains a word from a short blocklist.
+
 ---
 
 ## Open questions
