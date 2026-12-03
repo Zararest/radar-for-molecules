@@ -23,4 +23,5 @@ subagents (`.claude/agents/radar-*.md`) do the research through the `radar` MCP 
 - Setup: `scripts/setup.sh` (creates `.venv` and installs the server).
 - After changing `adapters/agents/` or `radar.toml` tiers: `.venv/bin/python scripts/gen_adapters.py`.
 - Review a run: `.venv/bin/python scripts/run_report.py [run_id]`.
+- Check the data tools against the live sites: `.venv/bin/python scripts/check_sources.py`.
 - Code and comments in English; agent instructions in Russian (decision D6).

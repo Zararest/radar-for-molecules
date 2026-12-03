@@ -195,6 +195,14 @@ Record IDs continue from the highest existing number per run and kind, in the sa
 
 `release.md` is Russian throughout: phases, event types, countries, recommendations and market fields have Russian labels; the calculation is described in words; patients and packs are integers in Russian number format; dates are `DD.MM.YYYY`. The completeness line says when the market rests on assumptions.
 
+## D24. Data tools for Russian registries and PDF sources
+
+- New tools, each caching what it returns as a source so quotes are checked as for any page: `clinrec_search` / `clinrec_read` (Russian clinical guidelines, JSON API; one guideline = one source at its public page URL, sections as `## ` headings), `price_limits` (register of maximum selling prices: INN, trade name, form, holder, RU number, price without VAT, date), `grls_search` / `grls_card` (ГРЛС: search by INN then trade name with the site's ASP.NET form post; the card's fields, packs included), `pubs_search` (Europe PMC with abstracts). `ctgov_search` returns secondary IDs and has `all_trials_of_drug` (no date or country filter) for development history.
+- Parsers are pure functions tested on trimmed recorded responses (`tests/fixtures/`); `scripts/check_sources.py` checks the live sites.
+- Tools are allowed per step by `STEP_TOOLS`: search gets `pubs_search`; estimate gets all of them; verify gets none (it only reads the cache).
+- `fetch_source` extracts PDF text with `pypdf`; every page starts with `[стр. N]`, same size limit as HTML.
+- The guideline catalogue is cached per server process for a day.
+
 ---
 
 ## Open questions

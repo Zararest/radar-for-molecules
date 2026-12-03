@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import unicodedata
 
 import httpx
 from bs4 import BeautifulSoup
+from pypdf import PdfReader
 
 USER_AGENT = "radar-poc/0.1 (research prototype)"
 MAX_TEXT = 400_000
@@ -67,8 +69,9 @@ def fetch_url(url: str) -> tuple[str, str, str]:
         resp = client.get(url)
         resp.raise_for_status()
     ctype = resp.headers.get("content-type", "").split(";")[0].strip()
-    if "pdf" in ctype:
-        raise ValueError("PDF sources are not supported in the POC")
+    if "pdf" in ctype or resp.content[:5] == b"%PDF-":
+        title, text = pdf_text(resp.content)
+        return title or url, text, "application/pdf"
     if "json" in ctype:
         return url, json.dumps(resp.json(), ensure_ascii=False, indent=1)[:MAX_TEXT], ctype
     if "html" in ctype or "xml" in ctype:
@@ -81,37 +84,62 @@ def fetch_url(url: str) -> tuple[str, str, str]:
     return url, resp.text[:MAX_TEXT], ctype
 
 
+def pdf_text(data: bytes) -> tuple[str, str]:
+    """(title, text) of a PDF. Each page starts with a '[стр. N]' marker so quotes can cite pages."""
+    reader = PdfReader(io.BytesIO(data))
+    title = str((reader.metadata or {}).get("/Title") or "").strip()
+    parts, size = [], 0
+    for n, page in enumerate(reader.pages, start=1):
+        part = f"[стр. {n}]\n{(page.extract_text() or '').strip()}\n"
+        parts.append(part)
+        size += len(part)
+        if size >= MAX_TEXT:
+            break
+    return title, "\n".join(parts)[:MAX_TEXT]
+
+
 def ctgov_query(
     condition: str,
     intervention: str,
     country: str | None,
     phases: list[str],
-    date_from: str,
-    date_to: str,
+    date_from: str | None,
+    date_to: str | None,
     max_results: int,
+    sort: str | None = None,
 ) -> tuple[list[dict], int | None]:
-    """Query ClinicalTrials.gov API v2. Returns (raw study JSON objects, total count)."""
-    adv = [
-        "AREA[InterventionType](DRUG OR BIOLOGICAL OR GENETIC)",
-        f"AREA[LastUpdatePostDate]RANGE[{date_from},{date_to}]",
-    ]
+    """Query ClinicalTrials.gov API v2. Returns (raw study JSON objects, total count).
+    date_from=None: no date filter (all trials of a drug)."""
+    adv = ["AREA[InterventionType](DRUG OR BIOLOGICAL OR GENETIC)"]
+    if date_from:
+        adv.append(f"AREA[LastUpdatePostDate]RANGE[{date_from},{date_to}]")
     if phases:
         adv.append("AREA[Phase](" + " OR ".join(phases) + ")")
     if country:
         adv.append(f'AREA[LocationCountry]"{CTGOV_COUNTRY.get(country, country)}"')
     params = {
-        "query.cond": condition,
         "filter.advanced": " AND ".join(adv),
-        "pageSize": str(min(max_results, 50)),
+        "pageSize": str(min(max_results, 100)),
         "countTotal": "true",
     }
+    if condition:
+        params["query.cond"] = condition
     if intervention:
         params["query.intr"] = intervention
+    if sort:
+        params["sort"] = sort
     with httpx.Client(timeout=30, headers={"User-Agent": USER_AGENT}) as client:
         resp = client.get(CTGOV_API, params=params)
         resp.raise_for_status()
         data = resp.json()
     return data.get("studies", []), data.get("totalCount")
+
+
+def ctgov_secondary_ids(study: dict) -> list[str]:
+    """Other registry IDs of a study (EudraCT, jRCT, ChiCTR, sponsor codes), for cross-registry dedup."""
+    infos = study.get("protocolSection", {}).get("identificationModule", {}).get("secondaryIdInfos", [])
+    return [" ".join(x for x in (i.get("id", ""), f"({i.get('type', '')}"
+                                 + (f", {i['domain']}" if i.get("domain") else "") + ")") if x) for i in infos]
 
 
 def render_ctgov_study(study: dict) -> tuple[str, str, str]:
@@ -123,6 +151,7 @@ def render_ctgov_study(study: dict) -> tuple[str, str, str]:
     nct = ident.get("nctId", "?")
     lines = [
         f"ClinicalTrials.gov {nct}",
+        f"Secondary IDs: {'; '.join(ctgov_secondary_ids(study))}",
         f"Title: {ident.get('briefTitle', '')}",
         f"Official title: {ident.get('officialTitle', '')}",
         f"Sponsor: {p.get('sponsorCollaboratorsModule', {}).get('leadSponsor', {}).get('name', '')}",

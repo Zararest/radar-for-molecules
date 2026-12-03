@@ -151,17 +151,66 @@ def complete_task(task_id: str, summary: str) -> dict:
 
 
 @tool
-def ctgov_search(task_id: str, condition: str, intervention: str = "",
-                 phases: list[str] | None = None, max_results: int = 20) -> dict:
-    """[search] Search ClinicalTrials.gov within your slice (country and period are taken from the task).
-    phases: values like EARLY_PHASE1, PHASE1, PHASE2, PHASE3. Every returned study is cached as a source."""
-    return radar.ctgov_search(task_id, condition, intervention, phases, max_results)
+def ctgov_search(task_id: str, condition: str = "", intervention: str = "",
+                 phases: list[str] | None = None, max_results: int = 20, all_trials_of_drug: bool = False) -> dict:
+    """[search, estimate] Search ClinicalTrials.gov. Every returned study is cached as a source; each result
+    lists its secondary IDs (other registries, sponsor codes).
+    Default (search step only): within your slice (country and period are taken from the task).
+    all_trials_of_drug=true: every trial of the drug in `intervention` (name or code), any date and country,
+    newest first; for development history and matching across registries. condition is optional then.
+    phases: values like EARLY_PHASE1, PHASE1, PHASE2, PHASE3."""
+    return radar.ctgov_search(task_id, condition, intervention, phases, max_results, all_trials_of_drug)
+
+
+@tool
+def pubs_search(task_id: str, query: str, limit: int = 5) -> dict:
+    """[search, estimate] Search publications in Europe PMC (PubMed and more): title, journal, year, DOI/PMID,
+    abstract. Each publication is cached as a source with its abstract, so it can be quoted. limit: 1-25."""
+    return radar.pubs_search(task_id, query, limit)
+
+
+@tool
+def clinrec_search(task_id: str, query: str) -> dict:
+    """[estimate] Find Russian clinical guidelines (cr.minzdrav.gov.ru) by words of the name or by an ICD-10
+    code (e.g. 'G43'). Returns clinrec_id, name, version, publish date, age group, status."""
+    return radar.clinrec_search(task_id, query)
+
+
+@tool
+def clinrec_read(task_id: str, clinrec_id: str, section: str | None = None) -> dict:
+    """[estimate] Load a Russian clinical guideline (clinrec_id like '295_4') as one cached source.
+    Without `section`: the source_id, header and table of contents. With `section` (part of a heading, e.g.
+    'Лечение' or 'Эпидемиология'): the text of the matching sections."""
+    return radar.clinrec_read(task_id, clinrec_id, section)
+
+
+@tool
+def price_limits(task_id: str, query: str) -> dict:
+    """[estimate] Russian state register of maximum selling prices (ЖНВЛП, pots.minzdrav.gov.ru): search by INN
+    or trade name, or by registration number (ЛП-...). Rows: INN, trade name, form/dosage/pack, holder,
+    registration number, price limit in rubles without VAT, price registration date. The page is cached as a source."""
+    return radar.price_limits(task_id, query)
+
+
+@tool
+def grls_search(task_id: str, query: str) -> dict:
+    """[estimate] Search the Russian drug register ГРЛС by INN, then by trade name. Rows: trade name, INN, form,
+    holder and country, registration number and dates, status, card_url. The result list is cached as a source."""
+    return radar.grls_search(task_id, query)
+
+
+@tool
+def grls_card(task_id: str, url: str) -> dict:
+    """[estimate] Read a ГРЛС registration card (https://grls.rosminzdrav.ru/Grls_View_v2.aspx?routingGuid=...):
+    holder, country, trade name, INN, forms with dosage, shelf life and packs, manufacturing sites, ATC,
+    registration number and dates. The card is cached as a source."""
+    return radar.grls_card(task_id, url)
 
 
 @tool
 def fetch_source(task_id: str, url: str) -> dict:
-    """Download a web page into the server's source cache and get its source_id.
-    Only cached sources can be cited."""
+    """Download a web page or PDF into the server's source cache and get its source_id.
+    PDF text keeps page markers '[стр. N]'. Only cached sources can be cited."""
     return radar.fetch_source(url)
 
 

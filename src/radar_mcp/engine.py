@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import adapters, market, sources
+from . import adapters, market, registries, sources
 from .config import AGENT_STEPS, Config, spawn_spec
 from .report import render_release
 from .schemas import (
@@ -31,9 +31,11 @@ OUTPUT_SCHEMAS = {
 NOT_COUNTED_TOOLS = {"get_task", "get_item", "complete_task", "add_target_record", "submit_clusters",
                      "submit_market", "submit_estimate", "submit_verdict"}
 STEP_TOOLS = {
-    "search": ["ctgov_search", "fetch_source", "read_source", "find_in_source", "add_target_record", "complete_task"],
+    "search": ["ctgov_search", "pubs_search", "fetch_source", "read_source", "find_in_source", "add_target_record",
+               "complete_task"],
     "dedup": ["get_records", "submit_clusters", "complete_task"],
-    "estimate": ["get_item", "read_source", "find_in_source", "fetch_source", "submit_market",
+    "estimate": ["get_item", "read_source", "find_in_source", "fetch_source", "ctgov_search", "clinrec_search",
+                 "clinrec_read", "price_limits", "grls_search", "grls_card", "pubs_search", "submit_market",
                  "submit_estimate", "complete_task"],
     "verify": ["get_item", "read_source", "find_in_source", "submit_verdict", "complete_task"],
 }
@@ -86,6 +88,14 @@ class Radar:
         if task["step"] != step:
             raise GateError(f"Task {task_id} belongs to step '{task['step']}', not '{step}'.")
         self.store.require_step(run_id, step)
+        return task
+
+    def _task_with_tool(self, run_id: str, task_id: str, tool: str) -> dict:
+        """The task, if its step is open and allows the tool (STEP_TOOLS)."""
+        task = self.store.task(run_id, task_id)
+        if tool not in STEP_TOOLS[task["step"]]:
+            raise GateError(f"{tool} is not available at step '{task['step']}'.")
+        self.store.require_step(run_id, task["step"])
         return task
 
     def _limits(self, run_id: str, step: str) -> dict:
@@ -504,14 +514,23 @@ class Radar:
         return {"completed": True, "task_id": task_id}
 
     # ------------------------------------------------------------------ sources
-    def ctgov_search(self, task_id: str, condition: str, intervention: str = "",
-                     phases: list[str] | None = None, max_results: int = 20) -> dict:
+    def ctgov_search(self, task_id: str, condition: str = "", intervention: str = "",
+                     phases: list[str] | None = None, max_results: int = 20, all_trials_of_drug: bool = False) -> dict:
         run_id = self._run()
-        task = self._task_for_step(run_id, task_id, "search")
-        p = task["payload"]
-        phases = phases if phases is not None else ["EARLY_PHASE1", "PHASE1", "PHASE2", "PHASE3"]
-        studies, total = sources.ctgov_query(condition, intervention, p["country"], phases,
-                                             p["period_from"], p["period_to"], max_results)
+        if all_trials_of_drug:
+            self._task_with_tool(run_id, task_id, "ctgov_search")
+            if not intervention.strip():
+                raise GateError("all_trials_of_drug needs `intervention`: the drug's name or code.")
+            studies, total = sources.ctgov_query(condition, intervention, None, phases or [], None, None,
+                                                 max_results, sort="StudyFirstPostDate")
+            note = "All trials of the drug: any date, any country, newest first posted first."
+        else:
+            task = self._task_for_step(run_id, task_id, "search")
+            p = task["payload"]
+            phases = phases if phases is not None else ["EARLY_PHASE1", "PHASE1", "PHASE2", "PHASE3"]
+            studies, total = sources.ctgov_query(condition, intervention, p["country"], phases,
+                                                 p["period_from"], p["period_to"], max_results)
+            note = "Filtered by last update date within the slice period. Read details with read_source."
         out = []
         for st in studies:
             nct, title, text = sources.render_ctgov_study(st)
@@ -520,9 +539,95 @@ class Radar:
             status = st.get("protocolSection", {}).get("statusModule", {})
             out.append({"source_id": sid, "nct_id": nct, "title": title, "phases": design.get("phases", []),
                         "status": status.get("overallStatus"),
-                        "last_update": status.get("lastUpdatePostDateStruct", {}).get("date")})
-        return {"total_matching": total, "returned": len(out), "studies": out,
-                "note": "Filtered by last update date within the slice period. Read details with read_source."}
+                        "start": status.get("startDateStruct", {}).get("date"),
+                        "last_update": status.get("lastUpdatePostDateStruct", {}).get("date"),
+                        "secondary_ids": sources.ctgov_secondary_ids(st)})
+        return {"total_matching": total, "returned": len(out), "studies": out, "note": note}
+
+    # Russian registries and publications (C2). Each result is cached as a source, so it can be quoted.
+    def clinrec_search(self, task_id: str, query: str) -> dict:
+        run_id = self._run()
+        self._task_with_tool(run_id, task_id, "clinrec_search")
+        found = registries.clinrec_find(registries.clinrec_catalogue(), query)
+        return {"found": len(found), "guidelines": found,
+                "note": "Search is by words of the name or by an ICD-10 code (e.g. G43). Applied versions first. "
+                        "Read one with clinrec_read(clinrec_id)."}
+
+    def clinrec_read(self, task_id: str, clinrec_id: str, section: str | None = None) -> dict:
+        run_id = self._run()
+        self._task_with_tool(run_id, task_id, "clinrec_read")
+        url = registries.CR_PAGE.format(id=clinrec_id.strip())
+        sid = self.store.find_source_by_url(run_id, url)
+        if not sid:
+            title, text = registries.clinrec_document(clinrec_id.strip())
+            sid = self.store.add_source(run_id, url, title, "clinrec", text)
+        src = self.store.source(run_id, sid)
+        text, secs = src["text"], registries.text_sections(src["text"])
+        if not section:
+            header = text[:secs[0]["start"] if secs else 600].strip()
+            return {"source_id": sid, "title": src["title"], "length": len(text), "header": header,
+                    "sections": [{"heading": s["heading"], "start": s["start"], "length": s["end"] - s["start"]}
+                                 for s in secs],
+                    "note": "Call again with `section` (part of a heading) or use read_source / find_in_source."}
+        hits = [s for s in secs if section.lower().strip() in s["heading"].lower()]
+        if not hits:
+            raise GateError(f"No section heading contains '{section}'. Headings: "
+                            + "; ".join(s["heading"] for s in secs))
+        body = "\n\n".join(text[s["start"]:s["end"]].strip() for s in hits)
+        limit = 20000
+        return {"source_id": sid, "title": src["title"], "sections": [s["heading"] for s in hits],
+                "text": body[:limit],
+                "truncated": len(body) > limit,
+                "note": (f"Text cut at {limit} characters: continue with read_source(source_id, start="
+                         f"{hits[0]['start'] + limit}) or find_in_source." if len(body) > limit else "")}
+
+    def price_limits(self, task_id: str, query: str) -> dict:
+        run_id = self._run()
+        self._task_with_tool(run_id, task_id, "price_limits")
+        url, total, rows = registries.price_limits(query)
+        sid = self.store.add_source(run_id, url, f"Предельные отпускные цены: {query}", "price_limits",
+                                    registries.render_price_limits(query, total, rows))
+        keys = ["trade_name", "inn", "form_dosage_pack", "holder", "ru_number", "price_limit_rub_no_vat",
+                "price_limit_text", "price_registered", "status"]
+        return {"source_id": sid, "total_found": total, "returned": len(rows),
+                "rows": [{k: r.get(k) for k in keys} for r in rows],
+                "note": ("Quote the line 'Предельная цена руб. без НДС: ...' from the source. " if rows else
+                         "Nothing found: price limits exist only for drugs on the essential drugs list (ЖНВЛП); "
+                         "also try the other name (INN or trade name).")
+                        + (" Only the first 100 rows are returned." if total > len(rows) else "")}
+
+    def grls_search(self, task_id: str, query: str) -> dict:
+        run_id = self._run()
+        self._task_with_tool(run_id, task_id, "grls_search")
+        url, total, rows = registries.grls_search(query)
+        sid = self.store.add_source(run_id, url, f"ГРЛС, поиск: {query}", "grls_search",
+                                    registries.render_grls_search(query, total, rows))
+        return {"source_id": sid, "total_found": total, "returned": len(rows), "rows": rows,
+                "note": "Searched by INN, then by trade name. Status 'Д' = active. Open a card with grls_card(card_url)."}
+
+    def grls_card(self, task_id: str, url: str) -> dict:
+        run_id = self._run()
+        self._task_with_tool(run_id, task_id, "grls_card")
+        card = registries.grls_card(url.strip())
+        sid = self.store.add_source(run_id, url.strip(), f"ГРЛС: {card['trade_name']} ({card['reg_number']})",
+                                    "grls_card", registries.render_grls_card(card))
+        return {"source_id": sid, **card}
+
+    def pubs_search(self, task_id: str, query: str, limit: int = 5) -> dict:
+        run_id = self._run()
+        self._task_with_tool(run_id, task_id, "pubs_search")
+        hits, results = registries.epmc_search(query, limit)
+        out = []
+        for r in results:
+            url, title, text = registries.render_epmc(r)
+            sid = self.store.add_source(run_id, url, title, "publication", text)
+            abstract = text.split("Abstract: ", 1)[-1]
+            out.append({"source_id": sid, "title": title, "journal": (r.get("journalInfo") or {}).get(
+                "journal", {}).get("title", ""), "year": r.get("pubYear"), "doi": r.get("doi"),
+                        "pmid": r.get("pmid"), "abstract": abstract[:1200] + ("..." if len(abstract) > 1200 else "")})
+        return {"total_matching": hits, "returned": len(out), "publications": out,
+                "note": "Europe PMC search syntax works (e.g. \"drug name\" AND phase 3). Full abstracts are in the "
+                        "cached sources."}
 
     def fetch_source(self, url: str) -> dict:
         run_id = self._run()

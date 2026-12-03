@@ -47,7 +47,7 @@ sequenceDiagram
     S->>R: get_task(task_id)
     R-->>S: brief (domain rules) + input + output_schema
     loop research
-        S->>R: ctgov_search / fetch_source
+        S->>R: fetch_source / source tools (ctgov_search, clinrec_read, price_limits, ...)
         R->>W: HTTP request
         W-->>R: page or JSON
         R-->>S: source_id + preview (full text cached)
