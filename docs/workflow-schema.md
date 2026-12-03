@@ -7,6 +7,10 @@ The text description is in `poc.md`.
 
 ![Radar POC workflow](img/workflow.svg)
 
+> The picture predates the **context** step (market context, between dedup and estimate, one `radar-context` agent, `submit_context`, artifact `market_context.json`). The step list below is current.
+
+Steps: 0 intake → 1 search → 2 dedup → 3 context → 4 estimate → 5 verify → 6 final.
+
 Each column is one step. Agents (purple) submit through MCP tools (blue outline). Every submission goes through script checks (blue). A step closes only when its gate (amber) passes, and then its artifact is frozen.
 
 ## 2. Step order and gates
@@ -17,13 +21,15 @@ stateDiagram-v2
     [*] --> intake
     intake --> search: start_run (spec valid)
     search --> dedup: gate passed
-    dedup --> estimate: gate passed
+    dedup --> context: gate passed
+    context --> estimate: gate passed
     estimate --> verify: gate passed
     verify --> final: gate passed
     final --> [*]: gate passed, release.md written
 
     search --> search: gate failed, re-spawn agents
     dedup --> dedup: gate failed
+    context --> context: gate failed
     estimate --> estimate: gate failed
     verify --> verify: gate failed
     final --> final: gate failed
@@ -74,6 +80,9 @@ flowchart TB
     SA["radar-search"] -- "writes own slice" --> T[("target records")]
     T -. "compact view of all" .-> DD["radar-dedup"]
     DD -- writes --> C[("clusters")]
+    C -. "candidate names, indications, lines" .-> CX["radar-context"]
+    CX -- writes --> MC[("market context")]
+    MC -. "funnel, guideline, reimbursement" .-> ES
     C -. "own candidates only" .-> ES["radar-estimate"]
     ES -- writes --> E[("estimates")]
     E -. "own estimates via get_item,<br/>without author reasoning" .-> VF["radar-verify"]
@@ -83,7 +92,8 @@ flowchart TB
 
 Solid arrow: what an agent writes. Dashed arrow: the only data it reads, delivered by `get_task`.
 - During steps 1–4 the main agent sees only counts and step decisions, and passes nothing to subagents but the `task_id`.
-- Search, estimate and verify agents also read the cached sources they cite.
+- Search, context, estimate and verify agents also read the cached sources they cite.
+- Run comments reach only the main agent (and the final step); research agents never get them.
 
 ## 5. Record lineage
 
@@ -93,6 +103,8 @@ erDiagram
     RUN ||--o{ SOURCE : "caches"
     TASK ||--o{ TARGET_RECORD : "search writes"
     TARGET_RECORD }o--|| CLUSTER : "grouped into"
+    RUN ||--o| MARKET_CONTEXT : "has one"
+    ESTIMATE }o--o| MARKET_CONTEXT : "populations reference funnel nodes"
     CLUSTER ||--o| ESTIMATE : "estimated as"
     ESTIMATE ||--o| VERDICT : "checked by"
     ESTIMATE ||--o| RELEASE_ITEM : "selected as"
@@ -117,10 +129,15 @@ erDiagram
         string canonical_name
         string rationale
     }
+    MARKET_CONTEXT {
+        json funnel "nodes: value, kind, parent, source"
+        json guideline "clinrec id, version, therapies"
+        json reimbursement
+    }
     ESTIMATE {
         string unique_id
         string recommendation
-        json market "low / base / high"
+        json market "monthly model, years 1-3, low / base / high"
     }
     VERDICT {
         string unique_id
@@ -141,9 +158,10 @@ Records are never deleted between steps. Any line of `release.md` can be followe
 | Step | Script (deterministic) | Agent (judgment) |
 |---|---|---|
 | 0 Intake | Validates the spec (period, countries, domain) | Main agent asks the user for missing input |
-| 1 Search | Country and period inside the slice; quote found in source; registry ID in source; record limit | Which events are relevant; filling in the fields |
+| 1 Search | Country and period inside the slice (pinned slice: no period, only the pinned candidates); `date_kind` fits the event type; quote found in source; registry ID in source; record limit | Which events are relevant; filling in the fields |
 | 2 Dedup | Every record in exactly one cluster | Which records are the same drug |
-| 3 Estimate | Quotes; every market input sourced or marked as an assumption; **revenue calculation** | Cohort, competitors, alternatives in Russia, rights, recommendation |
-| 4 Verify (completeness) | Quotes found; market recomputed; required fields filled; assumptions listed as gaps; records dated. Any failure forces `incomplete`. | Checklist: is everything present and checkable? |
-| 5 Final | 1–5 items; ranks 1..N; an incomplete dossier needs a reason | Which candidates make the release |
+| 3 Context | Quotes; sourced numbers stated in their quote; funnel is a tree (unique IDs, parents exist, no cycles) | Funnel nodes, guideline, standard of care, reimbursement |
+| 4 Estimate | Quotes; every market input sourced or marked as an assumption; populations from funnel nodes of the right kind; **monthly demand model**; sources of development history and Russia fields | Cohort, development history, competitors, novelty, Russia fields, rights, recommendation |
+| 5 Verify (completeness) | Quotes found; market recomputed; required fields filled; assumptions listed as gaps; records dated. Any failure forces `incomplete`. | Checklist: is everything present and checkable? |
+| 6 Final | 1–5 items; ranks 1..N; an incomplete dossier needs a reason | Which candidates make the release |
 | Every gate | All tasks completed; artifact complete; decision written | — |

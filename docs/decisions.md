@@ -203,6 +203,45 @@ Record IDs continue from the highest existing number per run and kind, in the sa
 - `fetch_source` extracts PDF text with `pypdf`; every page starts with `[стр. N]`, same size limit as HTML.
 - The guideline catalogue is cached per server process for a day.
 
+## D25. Market context step
+
+A step `context` between dedup and estimate: one `radar-context` agent per run (profile limit `max_agents = 1`) builds the shared market context with `submit_context`:
+- an epidemiology funnel: nodes with `node_id`, `label`, `value`, `kind` (`incidence` per year or `prevalence` pool), `parent_id`, `info_date` and a source with a quote or an explained assumption;
+- the current Russian clinical guideline (id, version, date) and recommended therapies by line and goal, with quotes;
+- standard-of-care drugs with ГРЛС status and price limits; reimbursement status.
+
+The server checks quotes, numbers in quotes (as for market inputs) and the funnel's structure (unique IDs, existing parents, no cycles); a child larger than its parent of the same kind is a warning. Gate: a context was submitted. Artifact: `market_context.json`. Estimators get a compact view in `get_task` and the full context in `get_item`.
+
+**Why:** in one run five estimators used populations from 0 to 28 M for the same disease; the spread came from guesses, not molecules.
+
+## D26. Populations reference funnel nodes
+
+Market populations are `{from_node: {node_id, share, share_low, share_high, + source or assumption}}`; the server computes node value × share and records the derivation (`market.populations`). New patients need an `incidence` node, the prevalent pool a `prevalence` node. A typed number is allowed only with `no_node_reason`, or when the market is not estimated (`market_not_estimated_reason`).
+
+## D27. Monthly demand model
+
+`market.py` simulates 36 months: new starts = (new patients / 12 + 1/12 of the remaining prevalent pool) × access × prescription share, the share rising linearly to its peak over `months_to_peak`; on therapy = starts of the last `course_months` months (`fixed`) or last month's patients × 0.5^(1/median) + new starts (`continuous`). Output per scenario: the monthly series and years 1–3 (new patients, patient-months, packs, revenue). With a fixed course and no ramp or pool, years 2–3 equal the old annual formula. Low/high scenarios take every input's low/high, except `months_to_peak`, which is inverted (the low scenario ramps slower). The final step ranks by base revenue in year 3. The release shows a table by year.
+
+**Simplification:** prevalent patients who don't start in the month they are drawn from the pool are not offered the drug again.
+
+## D28. Development history and Russia fields in the estimate
+
+New required estimate fields: `development_history` (every trial of the molecule, each with a source; its registry ID must appear in the source), `sponsor_russia`, `sponsor_portfolio_russia`, `novelty` (with the candidate's own class), `russian_trials`; optional `reimbursement`, which defaults to the context's. A status other than `unknown` (or `found: true`) needs a cached source. The verifier checklist and the release cover them.
+
+## D29. Recommendation rules
+
+The estimate instructions say: early phase (I / early II) → `watch` unless a strong, stated differentiation; competitors only with the same cohort, line and goal; the guideline's recommendation is the first competitor source; the candidate's class is not the competitors' class. These are instructions, not server checks.
+
+## D30. Event date rules
+
+Each search record states `date_kind`; the server refuses a kind that doesn't fit the event type (`EVENT_DATE_KINDS` in `schemas.py`; the table is in `search.md`). Results events accept a results posting, a presentation or a publication date; `other` accepts any kind.
+
+## D31. Pinned candidates and the GLOBAL slice
+
+- `RunSpec.pinned_candidates` (names or registry IDs): `create_tasks("search")` adds one extra slice (country `GLOBAL`, no period) that doesn't count against `max_agents`. Its records must name a pinned candidate, skip the period check (date and `date_kind` still required) and are marked `pinned: true`.
+- A slice may have country `GLOBAL` (trials not tied to US/JP/CN or without sites); its records may have `country: null` with `country_note`. The coverage gate still needs a slice per run country.
+- Run comments go only to the main agent and the final step; research agents no longer receive them.
+
 ---
 
 ## Open questions

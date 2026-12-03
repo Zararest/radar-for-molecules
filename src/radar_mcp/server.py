@@ -15,7 +15,9 @@ from mcp.server.mcpserver import Context, MCPServer
 from . import adapters
 from .config import load_config
 from .engine import NOT_COUNTED_TOOLS, GateError, Radar
-from .schemas import ClusterIn, EstimateIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn
+from .schemas import (
+    ClusterIn, EstimateIn, MarketContextIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RUNS_DIR = Path(os.environ.get("RADAR_RUNS_DIR", PROJECT_ROOT / "runs"))
@@ -74,8 +76,10 @@ def _client_name(ctx: Context) -> str | None:
 
 @tool
 def start_run(spec: RunSpec, ctx: Context) -> dict:
-    """[main worker] Start a new run from the validated input (target, period, countries, comments, profile,
-    harness). Completes the intake step and opens the search step.
+    """[main worker] Start a new run from the validated input (target, period, countries, comments,
+    pinned_candidates, profile, harness). Completes the intake step and opens the search step.
+    comments reach only the main agent and the final step. pinned_candidates (names or registry IDs) get one extra
+    search slice with no period or country limit.
     First checks the harness's subagent files: if they had to be (re)generated, the run does not start and the
     result has restart_required: true. Restart the session, then call start_run again."""
     return radar.start_run(spec, client=_client_name(ctx))
@@ -104,8 +108,9 @@ def run_status() -> dict:
 @tool
 def create_tasks(step: str, tasks: list[SearchTaskIn] | None = None) -> dict:
     """[main worker] Create agent tasks for the current step, within the run profile's limits.
-    search: pass `tasks` (one search slice per agent, at most max_agents; every country covered).
-    dedup / estimate / verify: tasks are created automatically.
+    search: pass `tasks` (one search slice per agent, at most max_agents; every country covered; country GLOBAL for
+    trials not tied to US/JP/CN). With pinned candidates the server adds one more slice (not counted in max_agents).
+    dedup / context / estimate / verify: tasks are created automatically.
     Returns task_ids and `spawn`: the agent, model and effort to spawn each subagent with."""
     return radar.create_tasks(step, tasks)
 
@@ -164,21 +169,21 @@ def ctgov_search(task_id: str, condition: str = "", intervention: str = "",
 
 @tool
 def pubs_search(task_id: str, query: str, limit: int = 5) -> dict:
-    """[search, estimate] Search publications in Europe PMC (PubMed and more): title, journal, year, DOI/PMID,
+    """[search, context, estimate] Search publications in Europe PMC (PubMed and more): title, journal, year, DOI/PMID,
     abstract. Each publication is cached as a source with its abstract, so it can be quoted. limit: 1-25."""
     return radar.pubs_search(task_id, query, limit)
 
 
 @tool
 def clinrec_search(task_id: str, query: str) -> dict:
-    """[estimate] Find Russian clinical guidelines (cr.minzdrav.gov.ru) by words of the name or by an ICD-10
+    """[context, estimate] Find Russian clinical guidelines (cr.minzdrav.gov.ru) by words of the name or by an ICD-10
     code (e.g. 'G43'). Returns clinrec_id, name, version, publish date, age group, status."""
     return radar.clinrec_search(task_id, query)
 
 
 @tool
 def clinrec_read(task_id: str, clinrec_id: str, section: str | None = None) -> dict:
-    """[estimate] Load a Russian clinical guideline (clinrec_id like '295_4') as one cached source.
+    """[context, estimate] Load a Russian clinical guideline (clinrec_id like '295_4') as one cached source.
     Without `section`: the source_id, header and table of contents. With `section` (part of a heading, e.g.
     'Лечение' or 'Эпидемиология'): the text of the matching sections."""
     return radar.clinrec_read(task_id, clinrec_id, section)
@@ -186,7 +191,7 @@ def clinrec_read(task_id: str, clinrec_id: str, section: str | None = None) -> d
 
 @tool
 def price_limits(task_id: str, query: str) -> dict:
-    """[estimate] Russian state register of maximum selling prices (ЖНВЛП, pots.minzdrav.gov.ru): search by INN
+    """[context, estimate] Russian state register of maximum selling prices (ЖНВЛП, pots.minzdrav.gov.ru): search by INN
     or trade name, or by registration number (ЛП-...). Rows: INN, trade name, form/dosage/pack, holder,
     registration number, price limit in rubles without VAT, price registration date. The page is cached as a source."""
     return radar.price_limits(task_id, query)
@@ -194,14 +199,14 @@ def price_limits(task_id: str, query: str) -> dict:
 
 @tool
 def grls_search(task_id: str, query: str) -> dict:
-    """[estimate] Search the Russian drug register ГРЛС by INN, then by trade name. Rows: trade name, INN, form,
+    """[context, estimate] Search the Russian drug register ГРЛС by INN, then by trade name. Rows: trade name, INN, form,
     holder and country, registration number and dates, status, card_url. The result list is cached as a source."""
     return radar.grls_search(task_id, query)
 
 
 @tool
 def grls_card(task_id: str, url: str) -> dict:
-    """[estimate] Read a ГРЛС registration card (https://grls.rosminzdrav.ru/Grls_View_v2.aspx?routingGuid=...):
+    """[context, estimate] Read a ГРЛС registration card (https://grls.rosminzdrav.ru/Grls_View_v2.aspx?routingGuid=...):
     holder, country, trade name, INN, forms with dosage, shelf life and packs, manufacturing sites, ATC,
     registration number and dates. The card is cached as a source."""
     return radar.grls_card(task_id, url)
@@ -247,11 +252,23 @@ def submit_clusters(task_id: str, clusters: list[ClusterIn]) -> dict:
 
 
 @tool
+def submit_context(task_id: str, context: MarketContextIn) -> dict:
+    """[context] Submit the run's market context: epidemiology funnel (nodes with value, kind, parent, source and
+    quote or assumption), the current Russian clinical guideline with recommended therapies, standard-of-care
+    drugs with ГРЛС status and price limits, reimbursement. Quotes are checked, sourced numbers must be stated in
+    their quote, and the funnel must be a tree (unique node_id, existing parents, no cycles).
+    Resubmitting replaces the context."""
+    return radar.submit_context(task_id, context)
+
+
+@tool
 def submit_market(task_id: str, unique_id: str, inputs: MarketInputs,
                   market_not_estimated_reason: str | None = None) -> dict:
-    """[estimate] Save the market inputs of one candidate and return the demand/revenue calculation
-    (low/base/high). A sourced value must be stated in its quote. Resubmitting replaces the inputs.
-    eligible_patients, price_rub or packs_per_month at 0 is refused unless market_not_estimated_reason says why
+    """[estimate] Save the market inputs of one candidate and return the monthly demand model's result by year
+    (years 1-3: new patients, patient-months, packs, revenue; low/base/high). Populations reference a node of the
+    market context funnel: {from_node: {node_id, share, ...}}; the server computes node value x share.
+    A sourced value must be stated in its quote. Resubmitting replaces the inputs.
+    new_patients_per_year, price_rub or packs_per_month at 0 is refused unless market_not_estimated_reason says why
     the market can't be estimated; the estimate must then be 'deprioritize'."""
     return radar.submit_market(task_id, unique_id, inputs, market_not_estimated_reason)
 

@@ -8,6 +8,8 @@ The radar workflow, run in Claude Code:
 
 ![Radar POC workflow](img/workflow.svg)
 
+Steps: intake → search → dedup → **context** → estimate → verify → final. The picture predates the context step.
+
 More diagrams are in `workflow-schema.md`: step order and gates, one agent task end to end, who sees what, and record lineage.
 
 **Enforced by the MCP server (`src/radar_mcp/`):**
@@ -18,8 +20,14 @@ More diagrams are in `workflow-schema.md`: step order and gates, one agent task 
   - a `decision` text is given
 - Every submission is validated against an exact schema (`schemas.py`).
 - Every cited source must be in the server cache, and every quote must appear in its source text. The `registry_id` must appear in a cited source.
-- Search records must fall inside the slice's country and period.
-- The market calculation is done by a script (`market.py`). The agent only supplies the inputs, each with a source or marked as an assumption.
+- Search records must fall inside the slice's country and period, and their `date_kind` must fit the event type (B3).
+  A `GLOBAL` slice takes trials not tied to US/JP/CN (record `country` may be null with a note); pinned candidates
+  get one extra slice with no period check (B4, B5).
+- One market context per run (step `context`): epidemiology funnel, current Russian guideline, standard of care with
+  ГРЛС status and price limits, reimbursement. Quotes and numbers are checked; the funnel must be a tree.
+- The market calculation is done by a script (`market.py`): a monthly model of new and continuing patients over
+  36 months, reported by year. The agent only supplies the inputs, each with a source or marked as an assumption;
+  populations reference funnel nodes (node value × share), so every estimate starts from the same numbers.
 - Verdict rule: a failed automatic check or a missing checklist item sets the status to `incomplete`. Choosing an incomplete candidate requires a written reason.
 - Isolation:
   - subagents get their input only through `get_task`
@@ -47,11 +55,12 @@ Default profile **`test`** (for the first trial run):
 |---|---|---|---|---|
 | search | 3 (one per country) | 2 records | Sonnet | medium |
 | dedup | 1 | all records | Haiku | low |
+| context | 1 | the run's market context | Sonnet | medium |
 | estimate | 6 | 1 candidate | Sonnet | medium |
 | verify (completeness) | 2 | 3 candidates | Haiku | low |
 | final | main agent | 1–5 picks | session model | — |
 
-At most 6 records, so at most 6 candidates. Other profiles: `smoke`, `economy`, `standard`, `deep`.
+At most 6 records (plus the pinned slice, if any), so at most 6 candidates. Other profiles: `smoke`, `economy`, `standard`, `deep`.
 
 - **`smoke`**: one agent per step, one record, one candidate, small models, one country. The first run on a new harness must use it.
 - **Spending guard** (per profile, D20): `max_research_calls_per_task` and `max_run_minutes`. Past either, the server stops the run.
@@ -73,7 +82,7 @@ At most 6 records, so at most 6 candidates. Other profiles: `smoke`, `economy`, 
    It covers steps and decisions, each task's research calls, rejections grouped by reason, gate failures, model mismatches, a guard stop, search output and estimates. It is saved as `runs/<run_id>/run_report.md`.
 
 Results are in `runs/<run_id>/`:
-- `artifacts/`: `run_spec.json` (including the resolved profile), `all_targets.json`, `unique_targets.json`, `estimated_targets.json`, `verified_targets.json`, `release.json`, `release.md`
+- `artifacts/`: `run_spec.json` (including the resolved profile), `all_targets.json`, `unique_targets.json`, `market_context.json`, `estimated_targets.json`, `verified_targets.json`, `release.json`, `release.md`
 - `log.jsonl`: every tool call and every step decision
 - `runs/radar.db`: everything, including cached source texts
 
@@ -91,7 +100,7 @@ For Codex, `start_run` with `harness: "codex"` generates `.codex/agents/*.toml` 
 | W5 | The main agent's isolation relies partly on instructions | Since F2, the tools that read records need a `task_id`, so the main agent can't use them. It can still read files and logs. |
 | W6 | The retry limit (2) is only in the skill text | The server doesn't count retries |
 | W7 | Token cost isn't measured | Tool calls per task and their timing are now counted (`run_report.py`); tokens are visible only in the harness |
-| W8 | The low/high scenarios set *all* inputs to their low/high at once | This gives extreme bounds |
+| W8 | The low/high scenarios set *all* inputs to their low/high at once (`months_to_peak` inverted: low = slower uptake) | This gives extreme bounds |
 | W9 | Rule-breaking calls are returned as normal results with an `error` field, not MCP errors | Agents may ignore them |
 
 ## What to watch during the test run
@@ -108,4 +117,7 @@ For Codex, `start_run` with `harness: "codex"` generates `.codex/agents/*.toml` 
 - [ ] Time and cost per step (Claude Code's usage display; tool calls per task in `run_report.py`), and the number of manual interventions.
 - [ ] Do Haiku agents (dedup, verify) do their jobs, or do they rubber-stamp? How many research calls does each agent make without limits?
 - [ ] Did the main agent spawn every subagent with the model and effort from `spawn`?
+- [ ] Context: does the funnel have a node for every candidate's cohort, or do estimators fall back to typed numbers (`no_node_reason`)?
+- [ ] Estimates: is `development_history` complete? Are sponsor, novelty and Russian trials sourced or honest `unknown`?
+- [ ] Do pinned candidates arrive through their slice, and do search agents pick the right `date_kind`?
 - [ ] Is `release.md` understandable to a business reader? Can every statement be traced back through `log.jsonl` and the artifacts?

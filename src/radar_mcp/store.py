@@ -34,6 +34,7 @@ MIGRATIONS = [("runs", "stopped_reason", "TEXT"), ("records", "superseded_at", "
 ARTIFACT_NAMES = {
     "search": "all_targets.json",
     "dedup": "unique_targets.json",
+    "context": "market_context.json",
     "estimate": "estimated_targets.json",
     "verify": "verified_targets.json",
     "final": "release.json",

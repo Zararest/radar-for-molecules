@@ -102,14 +102,34 @@ def main() -> int:
         merged = [c for c in clusters if len(c["member_record_ids"]) > 1]
         out += [f"- Dedup: {len(targets)} records → {len(clusters)} candidates ({len(merged)} merged clusters)"]
 
+    if pinned := [t for t in targets if t.get("pinned")]:
+        out += [f"- Pinned-candidate records: {len(pinned)} ({', '.join(sorted({t['drug_name'] for t in pinned}))})"]
+    contexts = records("context")
+    if contexts:
+        ctx = contexts[-1]
+        g = ctx["guideline"]
+        out += ["", "## Market context", "",
+                f"- Disease: {cut(ctx['disease'])} · guideline: "
+                + (f"{g['clinrec_id']} v{g.get('version')} ({g.get('date')})" if g["found"] else "not found")
+                + f" · reimbursement: {ctx['reimbursement']['status']} · standard-of-care drugs: "
+                  f"{len(ctx['standard_of_care'])} ({sum(1 for d in ctx['standard_of_care'] if d.get('price_limit_rub'))}"
+                  " with a price limit)",
+                "", "| Node | Parent | Kind | Value | Basis |", "|---|---|---|---|---|"]
+        out += [f"| {n['node_id']}: {cut(n['label'], 60)} | {n.get('parent_id') or '—'} | {n['kind']} | "
+                f"{n['value']:,.0f} | {'assumption' if n['is_assumption'] else n['source_id']} |" for n in ctx["funnel"]]
+
     estimates, verdicts = records("estimate"), {v["unique_id"]: v for v in records("verdict")}
     if estimates:
-        out += ["", "## Estimates", "", "| Candidate | Recommendation | Base revenue, ₽ | Assumed inputs | Data gaps | Verdict |",
-                "|---|---|---|---|---|---|"]
+        out += ["", "## Estimates", "", "| Candidate | Recommendation | Year 3 base revenue, ₽ | Population from | "
+                "Assumed inputs | Data gaps | Verdict |", "|---|---|---|---|---|---|---|"]
         for e in estimates:
-            v = verdicts.get(e["unique_id"], {})
-            out.append(f"| {e['unique_id']} | {e['recommendation']} | {e['market']['scenarios']['base']['revenue_rub']:,.0f} | "
-                       f"{len(e['market']['assumption_inputs'])}/6 | {len(e['data_gaps'])} | "
+            v, m = verdicts.get(e["unique_id"], {}), e["market"]
+            years = m["scenarios"]["base"].get("years")
+            revenue = years[2]["revenue_rub"] if years else m["scenarios"]["base"].get("revenue_rub", 0)  # old runs
+            pop = m.get("populations", {}).get("new_patients_per_year", {})
+            source = f"node {pop['node_id']}" if pop.get("node_id") else ("typed" if pop else "—")
+            out.append(f"| {e['unique_id']} | {e['recommendation']} | {revenue:,.0f} | {source} | "
+                       f"{len(m['assumption_inputs'])}/{m.get('input_count', 6)} | {len(e['data_gaps'])} | "
                        f"{v.get('status', '—')} {cut('; '.join(v.get('missing', [])), 80)} |")
 
     text = "\n".join(out) + "\n"

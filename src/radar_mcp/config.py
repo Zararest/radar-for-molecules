@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-AGENT_STEPS = ("search", "dedup", "estimate", "verify")
+AGENT_STEPS = ("search", "dedup", "context", "estimate", "verify")
 Tier = Literal["small", "medium", "large"]
 Effort = Literal["low", "medium", "high"]
 
@@ -31,6 +31,7 @@ class Profile(BaseModel):
     max_run_minutes: int = Field(default=450, ge=1)
     search: StepLimits
     dedup: StepLimits
+    context: StepLimits
     estimate: StepLimits
     verify: StepLimits
 

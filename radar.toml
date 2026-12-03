@@ -11,6 +11,8 @@
 #   .venv/bin/python scripts/gen_adapters.py
 # Adapters for other harnesses (e.g. --harness codex) are generated on demand by start_run.
 #
+# Step context (market context of the run) always has one agent.
+#
 # Per profile (optional, defaults in config.py):
 #   on_model_mismatch = "warn" | "stop"   what get_task does when an agent reports another model
 #   max_research_calls_per_task, max_run_minutes   spending guard: past either, the server stops the run
@@ -32,7 +34,7 @@ large = "gpt-6.2-astra"
 # ---------------------------------------------------------------- profiles
 
 [profiles.smoke]
-description = "Пробный запуск: по одному агенту на шаг, 1 запись, 1 кандидат, младшие модели. Обязателен первым на новом харнессе; одна страна"
+description = "Пробный запуск: по одному агенту на шаг, 1 запись, 1 кандидат, младшие модели (контекст рынка - средняя). Обязателен первым на новом харнессе; одна страна"
 
 [profiles.smoke.search]
 max_agents = 1
@@ -44,6 +46,11 @@ effort = "low"
 max_agents = 1
 tier = "small"
 effort = "low"
+
+[profiles.smoke.context]
+max_agents = 1
+tier = "medium"
+effort = "medium"
 
 [profiles.smoke.estimate]
 max_agents = 1
@@ -72,6 +79,11 @@ max_agents = 1
 tier = "small"
 effort = "low"
 
+[profiles.test.context]
+max_agents = 1
+tier = "medium"
+effort = "medium"
+
 [profiles.test.estimate]
 max_agents = 6
 candidates_per_agent = 1
@@ -99,6 +111,11 @@ max_agents = 1
 tier = "small"
 effort = "low"
 
+[profiles.economy.context]
+max_agents = 1
+tier = "medium"
+effort = "medium"
+
 [profiles.economy.estimate]
 max_agents = 2
 candidates_per_agent = 3
@@ -122,6 +139,11 @@ tier = "medium"
 effort = "medium"
 
 [profiles.standard.dedup]
+max_agents = 1
+tier = "medium"
+effort = "medium"
+
+[profiles.standard.context]
 max_agents = 1
 tier = "medium"
 effort = "medium"
@@ -152,6 +174,11 @@ effort = "high"
 max_agents = 1
 tier = "large"
 effort = "high"
+
+[profiles.deep.context]
+max_agents = 1
+tier = "medium"
+effort = "medium"
 
 [profiles.deep.estimate]
 max_agents = 10

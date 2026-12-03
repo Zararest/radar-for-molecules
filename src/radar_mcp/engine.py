@@ -11,40 +11,46 @@ from . import adapters, market, registries, sources
 from .config import AGENT_STEPS, Config, spawn_spec
 from .report import render_release
 from .schemas import (
-    STEPS, ClusterIn, EstimateIn, Evidence, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn,
-    TargetRecordIn, VerdictIn,
+    EVENT_DATE_KINDS, STEPS, ClusterIn, EstimateIn, Evidence, MarketContextIn, MarketInputs, PopulationInput,
+    ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn,
 )
 from .store import ARTIFACT_NAMES, GateError, Store
 
 DEDUP_VIEW_FIELDS = [
     "record_id", "drug_name", "drug_codes", "sponsor", "modality", "indication", "phase",
-    "event_type", "event_date", "country", "registry", "registry_id",
+    "event_type", "event_date", "country", "registry", "registry_id", "pinned",
 ]
 OUTPUT_SCHEMAS = {
     "search": TargetRecordIn,
     "dedup": ClusterIn,
+    "context": MarketContextIn,
     "estimate": EstimateIn,
     "verify": VerdictIn,
 }
 # Research calls are counted per task for the run report. Nothing is limited (D17): run 1 showed that
 # hard call limits blocked agents from handing in their work.
 NOT_COUNTED_TOOLS = {"get_task", "get_item", "complete_task", "add_target_record", "submit_clusters",
-                     "submit_market", "submit_estimate", "submit_verdict"}
+                     "submit_context", "submit_market", "submit_estimate", "submit_verdict"}
 STEP_TOOLS = {
     "search": ["ctgov_search", "pubs_search", "fetch_source", "read_source", "find_in_source", "add_target_record",
                "complete_task"],
     "dedup": ["get_records", "submit_clusters", "complete_task"],
+    "context": ["clinrec_search", "clinrec_read", "price_limits", "grls_search", "grls_card", "pubs_search",
+                "fetch_source", "read_source", "find_in_source", "submit_context", "complete_task"],
     "estimate": ["get_item", "read_source", "find_in_source", "fetch_source", "ctgov_search", "clinrec_search",
                  "clinrec_read", "price_limits", "grls_search", "grls_card", "pubs_search", "submit_market",
                  "submit_estimate", "complete_task"],
     "verify": ["get_item", "read_source", "find_in_source", "submit_verdict", "complete_task"],
 }
-# A market with one of these at 0 is not estimated: allowed only with market_not_estimated_reason (B6).
-MARKET_ZERO_FIELDS = ("eligible_patients", "price_rub", "packs_per_month")
+# A market with one of these at 0 (base) is not estimated: allowed only with market_not_estimated_reason (B6).
+MARKET_ZERO_FIELDS = ("new_patients_per_year", "price_rub", "packs_per_month")
+# Records of the search slice that holds the run's pinned candidates (B4).
+PINNED_FOCUS = "Обязательные кандидаты: события и исследования только этих кандидатов, без ограничения по периоду"
 REGENERATE_CMD = ".venv/bin/python scripts/gen_adapters.py --harness {harness}"
 # Fields of an estimate that must carry content (an explicit "no data" counts as content).
 ESTIMATE_TEXT_FIELDS = ["regimen", "clinical_evidence", "comparability", "patents_rights",
                         "main_reason", "main_risk", "revisit_condition"]
+CONTEXT_VIEW_KEYS = ("disease", "funnel", "guideline", "reimbursement")
 
 
 def _in_period(date: str, start: str, end: str) -> bool:
@@ -99,7 +105,10 @@ class Radar:
         return task
 
     def _limits(self, run_id: str, step: str) -> dict:
-        return self.store.spec(run_id)["limits"][step]
+        spec = self.store.spec(run_id)
+        if step in spec["limits"]:
+            return spec["limits"][step]
+        return self.config.profiles[spec["profile"]].step(step).model_dump()  # run started before the step existed
 
     def count_call(self, task_id: str) -> None:
         """Count one research call of a task (for the run report). The task's step must be open."""
@@ -154,6 +163,28 @@ class Radar:
     def _by_unique(self, run_id: str, kind: str) -> dict[str, dict]:
         return {r["unique_id"]: r for r in self.store.records(run_id, kind)}
 
+    def _context(self, run_id: str) -> dict | None:
+        found = self.store.records(run_id, "context")
+        return found[-1] if found else None
+
+    def _nodes(self, run_id: str) -> tuple[dict[str, float], dict[str, str], dict[str, str]]:
+        """Funnel node values, labels and kinds of the run's market context, by node_id."""
+        ctx = self._context(run_id) or {"funnel": []}
+        return ({n["node_id"]: n["value"] for n in ctx["funnel"]}, {n["node_id"]: n["label"] for n in ctx["funnel"]},
+                {n["node_id"]: n["kind"] for n in ctx["funnel"]})
+
+    def _context_view(self, run_id: str) -> dict | None:
+        """Compact market context for task inputs: funnel, guideline reference, reimbursement."""
+        ctx = self._context(run_id)
+        if not ctx:
+            return None
+        g = ctx["guideline"]
+        return {"disease": ctx["disease"],
+                "funnel": [{k: n.get(k) for k in ("node_id", "label", "value", "kind", "parent_id", "info_date",
+                                                  "is_assumption")} for n in ctx["funnel"]],
+                "guideline": {k: g.get(k) for k in ("found", "clinrec_id", "title", "version", "date", "source_id")},
+                "reimbursement": ctx["reimbursement"]}
+
     # ------------------------------------------------------------------ main worker
     def start_run(self, spec: RunSpec, client: str | None = None) -> dict:
         if not (self.domain_root / spec.domain).is_dir():
@@ -183,11 +214,15 @@ class Radar:
         self.store.log(run_id, {"event": "step_completed", "step": "intake", "decision": "Run spec validated",
                                 "spec": data, "warnings": warnings})
         search = profile.search
+        nxt = "Plan search slices (at most max_agents, every country covered) and call create_tasks."
+        if spec.pinned_candidates:
+            nxt += (" The server adds one extra slice for the pinned candidates; it does not count against "
+                    "max_agents.")
         return {"run_id": run_id, "current_step": "search", "profile": pname, "harness": hname,
                 "search_limits": {"max_agents": search.max_agents,
                                   "max_records_per_agent": search.max_records_per_agent},
-                "guard": data["guard"], "warnings": warnings,
-                "next": "Plan search slices (at most max_agents, every country covered) and call create_tasks."}
+                "pinned_candidates": spec.pinned_candidates,
+                "guard": data["guard"], "warnings": warnings, "next": nxt}
 
     def _adapter_preflight(self, harness: str, profile: str) -> dict | None:
         """Check the harness's subagent files before a run starts. None = current, else the refusal to return.
@@ -250,6 +285,7 @@ class Radar:
                 "sources": len(self.store.source_index(run_id)),
                 "targets": len(self._targets(run_id)),
                 "unique_targets": len(self._clusters(run_id)),
+                "context_funnel_nodes": len((self._context(run_id) or {}).get("funnel", [])),
                 "estimates": len(self.store.records(run_id, "estimate")),
                 "verdicts": len(verdicts),
                 "incomplete": sum(1 for v in verdicts if v["status"] == "incomplete"),
@@ -274,15 +310,22 @@ class Radar:
                 raise GateError(f"Profile '{spec['profile']}' allows at most {limits['max_agents']} search agents; "
                                 f"got {len(tasks)} slices. Merge slices.")
             for t in tasks:
-                if t.country not in spec["countries"]:
-                    raise GateError(f"Country {t.country} is not in the run spec {spec['countries']}.")
-                payload = t.model_dump() | {"max_records": limits["max_records_per_agent"] or 5}
+                if t.country != "GLOBAL" and t.country not in spec["countries"]:
+                    raise GateError(f"Country {t.country} is not in the run spec {spec['countries']} (or GLOBAL).")
+                payload = t.model_dump() | {"max_records": limits["max_records_per_agent"] or 5, "pinned": False}
                 payload["period_from"] = payload["period_from"] or spec["period_from"]
                 payload["period_to"] = payload["period_to"] or spec["period_to"]
                 if payload["period_from"] < spec["period_from"] or payload["period_to"] > spec["period_to"]:
                     raise GateError("A search slice period must lie inside the run period.")
                 created.append(self.store.add_task(run_id, step, payload))
-        elif step == "dedup":
+            pinned = spec.get("pinned_candidates") or []
+            if pinned:  # one extra slice, not counted against max_agents (B4)
+                created.append(self.store.add_task(run_id, step, {
+                    "country": "GLOBAL", "focus": PINNED_FOCUS, "pinned": True, "pinned_candidates": pinned,
+                    "period_from": None, "period_to": None, "sources_hint": [],
+                    "max_records": max(len(pinned), limits["max_records_per_agent"] or 5)}))
+                warnings.append(f"Added the pinned-candidates slice {created[-1]} (extra to max_agents).")
+        elif step in ("dedup", "context"):
             created.append(self.store.add_task(run_id, step, {}))
         else:  # estimate / verify: split candidates over at most max_agents tasks
             if step == "estimate":
@@ -344,6 +387,11 @@ class Radar:
         if step == "dedup":
             issues += self._partition_issues(targets, [c["member_record_ids"] for c in clusters])
             return issues, {"run_id": run_id, "clusters": clusters}
+        if step == "context":
+            context = self._context(run_id)
+            if not context:
+                issues.append("No market context submitted (submit_context).")
+            return issues, {"run_id": run_id, "context": context}
         if step == "estimate":
             issues += [f"{c['unique_id']} has no estimate." for c in clusters if c["unique_id"] not in estimates]
             return issues, {"run_id": run_id, "estimates": list(estimates.values())}
@@ -382,20 +430,33 @@ class Radar:
         payload = task["payload"]
         spec = self.store.spec(run_id)
         warnings = self._model_check(run_id, spec, task_id, step, agent_model)
+        # Run comments go only to the main agent and the final step, never to research agents (B4).
         if step == "search":
             mine = [t for t in self._targets(run_id) if t["task_id"] == task_id]
-            data = {"run_target": spec["target"], "run_comments": spec["comments"], "slice": payload,
+            data = {"run_target": spec["target"], "slice": payload,
                     "already_submitted": [{"record_id": t["record_id"], "drug_name": t["drug_name"]} for t in mine]}
         elif step == "dedup":
             data = {"records": [{k: t.get(k) for k in DEDUP_VIEW_FIELDS} for t in self._targets(run_id)]}
+        elif step == "context":
+            targets = {t["record_id"]: t for t in self._targets(run_id)}
+            data = {"run_target": spec["target"],
+                    "candidates": [{"name": c["canonical_name"],
+                                    "indications": sorted({targets[r]["indication"] for r in c["member_record_ids"]}),
+                                    "populations": sorted({targets[r]["population"] for r in c["member_record_ids"]}),
+                                    "lines_of_therapy": sorted({targets[r].get("line_of_therapy") or "—"
+                                                                for r in c["member_record_ids"]})}
+                                   for c in self._clusters(run_id)],
+                    "already_submitted": self._context(run_id) is not None}
         elif step in ("estimate", "verify"):
             # Only the list here: full content comes one candidate at a time from get_item, so no single
             # response grows too large for the harness (run 1: a 64 KB get_task was unreadable for the agent).
             clusters = {c["unique_id"]: c for c in self._clusters(run_id)}
-            data = {"run_target": spec["target"], "run_comments": spec["comments"],
+            data = {"run_target": spec["target"],
                     "items": [{"unique_id": uid, "name": clusters[uid]["canonical_name"]}
                               for uid in payload["unique_ids"]],
                     "next": "Call get_item(task_id, unique_id) for each item, one at a time."}
+            if step == "estimate":
+                data["market_context"] = self._context_view(run_id)
         else:
             raise GateError(f"Step '{step}' has no agent tasks.")
         out = {"task_id": task_id, "step": step}
@@ -413,14 +474,15 @@ class Radar:
         Self-reported, so it is an alarm, not a guarantee; pinned adapter files are the guarantee."""
         if len(agent_model.strip()) < 2:
             raise GateError("Pass agent_model: the name or ID of the model you run on.")
-        expected = spec["models"][spec["limits"][step]["tier"]]
+        tier = self._limits(run_id, step)["tier"]
+        expected = spec["models"][tier]
         if expected.lower() in agent_model.lower():
             return []
         policy = spec.get("guard", {}).get("on_model_mismatch", "warn")
         self.store.log(run_id, {"event": "model_mismatch", "task_id": task_id, "step": step,
                                 "expected": expected, "reported": agent_model, "policy": policy})
         msg = (f"Model mismatch: this task expects '{expected}' (harness {spec['harness']}, tier "
-               f"{spec['limits'][step]['tier']}), the agent reports '{agent_model}'.")
+               f"{tier}), the agent reports '{agent_model}'.")
         if policy == "stop":
             raise GateError(msg + " The run profile refuses tasks on a mismatch: stop and report this to the "
                                   "main agent, which must re-spawn the agent with the right model.")
@@ -443,11 +505,17 @@ class Radar:
             raise GateError(f"{unique_id} is not an item of task {task_id}.")
         candidate = self._candidate_view(run_id, unique_id)
         if step == "estimate":
-            return {"candidate": candidate, "sources_from_search": self._source_titles(run_id, candidate)}
+            context = self._context(run_id)
+            return {"candidate": candidate, "sources_from_search": self._source_titles(run_id, candidate),
+                    "market_context": {k: v for k, v in context.items() if k not in ("record_id", "task_id")}
+                    if context else None}
         estimate = self._by_unique(run_id, "estimate")[unique_id]
+        view = {k: v for k, v in estimate.items() if k != "reasoning"}  # isolation: no author reasoning
+        view["market"] = market.summary(estimate["market"])
         return {
-            "estimate": {k: v for k, v in estimate.items() if k != "reasoning"},  # isolation: no author reasoning
+            "estimate": view,
             "candidate": candidate,
+            "market_context": self._context_view(run_id),
             "automatic_checks": self.completeness_checks(run_id, estimate, candidate),
         }
 
@@ -478,15 +546,23 @@ class Radar:
                 if err:
                     bad_quotes.append(err)
         add("every quote found in its cached source", not bad_quotes, bad_quotes or "ok")
-        recomputed = market.compute(MarketInputs.model_validate(estimate["market_inputs"]))
-        add("market numbers match the script", recomputed["scenarios"] == estimate["market"]["scenarios"],
-            recomputed["scenarios"]["base"])
+        values, labels, _ = self._nodes(run_id)
+        inputs = MarketInputs.model_validate(estimate["market_inputs"])
+        missing_nodes = [r.from_node.node_id for r in (inputs.new_patients_per_year, inputs.prevalent_pool)
+                         if r is not None and r.from_node and r.from_node.node_id not in values]
+        if missing_nodes:
+            add("market numbers match the script", False, f"funnel nodes not in the market context: {missing_nodes}")
+        else:
+            recomputed = market.compute(inputs, values, labels)
+            add("market numbers match the script", recomputed["scenarios"] == estimate["market"]["scenarios"],
+                recomputed["scenarios"]["base"]["years"])
         empty = [f for f in ESTIMATE_TEXT_FIELDS if len(str(estimate.get(f) or "").strip()) < 5]
         empty += [f"cohort.{k}" for k, v in estimate["cohort"].items() if len(str(v or "").strip()) < 5]
         add("required estimate fields are filled (an explicit 'no data' counts)", not empty, empty or "ok")
         assumed = estimate["market"]["assumption_inputs"]
+        n_inputs = estimate["market"].get("input_count", len(assumed))
         add("market inputs: sourced or explained assumptions", True,
-            f"{6 - len(assumed)} sourced, {len(assumed)} assumptions: {assumed}")
+            f"{n_inputs - len(assumed)} sourced, {len(assumed)} assumptions: {assumed}")
         add("assumptions are reflected in data_gaps", not assumed or bool(estimate["data_gaps"]),
             f"{len(estimate['data_gaps'])} data gaps listed")
         no_date = [r["record_id"] for r in candidate["records"] if not r.get("event_date")]
@@ -504,6 +580,9 @@ class Radar:
         if step == "dedup":
             if not self._clusters(run_id):
                 missing.append("No clusters submitted (submit_clusters).")
+        elif step == "context":
+            if not self._context(run_id):
+                missing.append("No market context submitted (submit_context).")
         elif step in ("estimate", "verify"):
             done = self._by_unique(run_id, "estimate" if step == "estimate" else "verdict")
             missing = [f"{uid} has no {'estimate' if step == 'estimate' else 'verdict'}."
@@ -528,9 +607,13 @@ class Radar:
             task = self._task_for_step(run_id, task_id, "search")
             p = task["payload"]
             phases = phases if phases is not None else ["EARLY_PHASE1", "PHASE1", "PHASE2", "PHASE3"]
-            studies, total = sources.ctgov_query(condition, intervention, p["country"], phases,
+            country = None if p["country"] == "GLOBAL" else p["country"]
+            studies, total = sources.ctgov_query(condition, intervention, country, phases,
                                                  p["period_from"], p["period_to"], max_results)
-            note = "Filtered by last update date within the slice period. Read details with read_source."
+            if p.get("pinned"):
+                note = "Pinned slice: no date or country filter. Read details with read_source."
+            else:
+                note = "Filtered by last update date within the slice period. Read details with read_source."
         out = []
         for st in studies:
             nct, title, text = sources.render_ctgov_study(st)
@@ -672,9 +755,21 @@ class Radar:
         task = self._task_for_step(run_id, task_id, "search")
         p = task["payload"]
         errors = []
-        if record.country != p["country"]:
+        if p["country"] == "GLOBAL":
+            if record.country is None and not (record.country_note or "").strip():
+                errors.append("country is null: explain why in country_note (e.g. no sites yet).")
+        elif record.country != p["country"]:
             errors.append(f"country must be {p['country']} for this slice.")
-        if not _in_period(record.event_date, p["period_from"], p["period_to"]):
+        allowed_kinds = EVENT_DATE_KINDS[record.event_type]
+        if record.date_kind not in allowed_kinds:
+            errors.append(f"date_kind '{record.date_kind}' does not fit event_type '{record.event_type}'. Allowed: "
+                          f"{allowed_kinds}. Use the date of that kind as event_date (see the date table in the brief).")
+        if p.get("pinned"):
+            names = [record.drug_name, *record.drug_codes, record.registry_id or ""]
+            if not any(pin.lower().strip() in n.lower() for pin in p["pinned_candidates"] for n in names if n):
+                errors.append(f"This slice is only for the pinned candidates {p['pinned_candidates']}: drug_name, "
+                              "drug_codes or registry_id must contain one of them.")
+        elif not _in_period(record.event_date, p["period_from"], p["period_to"]):
             errors.append(f"event_date {record.event_date} is outside the slice period {p['period_from']}..{p['period_to']}.")
         if record.registry.lower().startswith("clinicaltrials") and not re.fullmatch(r"NCT\d{8}", record.registry_id or ""):
             errors.append("registry_id must look like NCT######## for ClinicalTrials.gov.")
@@ -689,7 +784,8 @@ class Radar:
             errors.append(f"This slice already has the maximum of {p['max_records']} records.")
         if errors:
             return {"accepted": False, "errors": errors}
-        rid = self.store.add_record(run_id, "target", "TR", task_id, None, record.model_dump())
+        rid = self.store.add_record(run_id, "target", "TR", task_id, None,
+                                    record.model_dump() | {"pinned": bool(p.get("pinned"))})
         return {"accepted": True, "record_id": rid}
 
     def get_records(self, record_ids: list[str]) -> dict:
@@ -714,19 +810,111 @@ class Radar:
         merged = sum(1 for c in clusters if len(c.member_record_ids) > 1)
         return {"accepted": True, "unique_targets": len(ids), "merged_clusters": merged}
 
-    # ------------------------------------------------------------------ step: estimate
-    def _market_errors(self, run_id: str, inputs: MarketInputs) -> list[str]:
-        errors = []
-        for name, inp in inputs:
-            err = self._quote_error(run_id, inp.source_id, inp.quote, name)
+    # ------------------------------------------------------------------ step: context
+    def _sourced_number_errors(self, run_id: str, label: str, values: list[float], sv) -> list[str]:
+        """A sourced number: the quote must be in its source and state one of the values (same rule everywhere)."""
+        err = self._quote_error(run_id, sv.source_id, sv.quote, label)
+        if err:
+            return [err]
+        if not sv.is_assumption and not sources.value_in_quote(values, sv.quote):
+            return [f"{label}: none of {values} is stated in the quote. Quote the text with the number, or, if the "
+                    "value is derived or adjusted, set is_assumption: true and explain the derivation in note."]
+        return []
+
+    def _source_errors(self, run_id: str, items: list[tuple[str, str | None]]) -> list[str]:
+        return [f"{label}: source {sid} is not in the server cache." for label, sid in items
+                if sid and not self.store.source(run_id, sid)]
+
+    @staticmethod
+    def _funnel_errors(funnel) -> list[str]:
+        """Unique node IDs, parents exist, no cycles."""
+        errors, ids = [], [n.node_id for n in funnel]
+        errors += [f"funnel: node_id '{i}' is used more than once." for i in sorted({i for i in ids if ids.count(i) > 1})]
+        parents = {n.node_id: n.parent_id for n in funnel}
+        errors += [f"funnel: node '{n.node_id}' has parent '{n.parent_id}', which is not a node."
+                   for n in funnel if n.parent_id is not None and n.parent_id not in parents]
+        for start in parents:
+            seen, cur = set(), start
+            while cur is not None and cur in parents:
+                if cur in seen:
+                    errors.append(f"funnel: the parents of node '{start}' form a cycle.")
+                    break
+                seen.add(cur)
+                cur = parents[cur]
+        if funnel and all(n.parent_id is not None for n in funnel) and not errors:
+            errors.append("funnel: no root node (a node with parent_id null).")
+        return errors
+
+    def submit_context(self, task_id: str, context: MarketContextIn) -> dict:
+        """Save the run's market context (one per run; resubmitting replaces it)."""
+        run_id = self._run()
+        self._task_for_step(run_id, task_id, "context")
+        errors = self._funnel_errors(context.funnel)
+        for n in context.funnel:
+            errors += self._sourced_number_errors(run_id, f"funnel[{n.node_id}]", [n.value], n)
+        g = context.guideline
+        errors += self._source_errors(run_id, [("guideline", g.source_id)])
+        for i, r in enumerate(g.recommended):
+            err = self._quote_error(run_id, r.source_id, r.quote, f"guideline.recommended[{i}]")
             if err:
                 errors.append(err)
-            elif not inp.is_assumption and not sources.value_in_quote(
-                    [v for v in (inp.low, inp.base, inp.high) if v is not None], inp.quote):
-                errors.append(f"{name}: none of low/base/high ({inp.low}/{inp.base}/{inp.high}) is stated in the "
-                              "quote. Quote the text with the number, or, if the value is derived or adjusted, "
-                              "set is_assumption: true and explain the derivation in note.")
+        for i, d in enumerate(context.standard_of_care):
+            errors += self._source_errors(run_id, [(f"standard_of_care[{i}].grls_source_id", d.grls_source_id)])
+            if d.price_limit_rub is not None:
+                err = self._quote_error(run_id, d.price_source_id, d.price_quote, f"standard_of_care[{i}].price")
+                if err:
+                    errors.append(err)
+                elif not sources.value_in_quote([d.price_limit_rub], d.price_quote):
+                    errors.append(f"standard_of_care[{i}].price: {d.price_limit_rub} is not stated in price_quote.")
+        errors += self._source_errors(run_id, [("reimbursement", context.reimbursement.source_id)])
+        errors += self._handoff_errors(run_id, context.handoff)
+        if errors:
+            return {"accepted": False, "errors": errors}
+        warnings = []
+        by_id = {n.node_id: n for n in context.funnel}
+        for n in context.funnel:
+            parent = by_id.get(n.parent_id) if n.parent_id else None
+            if parent and parent.kind == n.kind and n.value > parent.value:
+                warnings.append(f"funnel: node '{n.node_id}' ({n.value:g}) is larger than its parent "
+                                f"'{parent.node_id}' ({parent.value:g}). Check the numbers or the structure.")
+        rid = self.store.add_record(run_id, "context", "CX", task_id, "context", context.model_dump(), replace=True)
+        return {"accepted": True, "record_id": rid, "funnel_nodes": len(context.funnel), "warnings": warnings}
+
+    # ------------------------------------------------------------------ step: estimate
+    def _market_errors(self, run_id: str, inputs: MarketInputs, not_estimated: bool) -> list[str]:
+        errors = []
+        values, _, kinds = self._nodes(run_id)
+        for name, inp in inputs:
+            if inp is None or isinstance(inp, str):
+                continue
+            if isinstance(inp, PopulationInput):  # a funnel node x share, or a typed value
+                if inp.from_node:
+                    ref = inp.from_node
+                    want = "incidence" if name == "new_patients_per_year" else "prevalence"
+                    if ref.node_id not in values:
+                        errors.append(f"{name}: node '{ref.node_id}' is not in the market context funnel "
+                                      f"(nodes: {sorted(values)}).")
+                    elif kinds[ref.node_id] != want:
+                        errors.append(f"{name}: node '{ref.node_id}' is of kind '{kinds[ref.node_id]}', "
+                                      f"this input needs a '{want}' node.")
+                    shares = [v for v in (ref.share_low, ref.share, ref.share_high) if v is not None]
+                    errors += self._sourced_number_errors(run_id, f"{name}.from_node (share)", shares, ref)
+                else:
+                    if not not_estimated and not (inp.no_node_reason or "").strip():
+                        errors.append(f"{name}: a typed value needs no_node_reason (why no funnel node of the market "
+                                      "context fits), or market_not_estimated_reason if the market can't be "
+                                      "estimated. Prefer from_node: {node_id, share}.")
+                    v = inp.value
+                    errors += self._sourced_number_errors(
+                        run_id, f"{name}.value", [x for x in (v.low, v.base, v.high) if x is not None], v)
+            else:
+                errors += self._sourced_number_errors(
+                    run_id, name, [x for x in (inp.low, inp.base, inp.high) if x is not None], inp)
         return errors
+
+    def _market(self, run_id: str, inputs: MarketInputs) -> dict:
+        values, labels, _ = self._nodes(run_id)
+        return market.compute(inputs, values, labels)
 
     def submit_market(self, task_id: str, unique_id: str, inputs: MarketInputs,
                       market_not_estimated_reason: str | None = None) -> dict:
@@ -735,22 +923,27 @@ class Radar:
         task = self._task_for_step(run_id, task_id, "estimate")
         if unique_id not in task["payload"]["unique_ids"]:
             return {"accepted": False, "errors": [f"{unique_id} is not assigned to {task_id}."]}
-        errors = self._market_errors(run_id, inputs)
         reason = (market_not_estimated_reason or "").strip() or None
-        zeros = [f for f in MARKET_ZERO_FIELDS if getattr(inputs, f).base == 0]
+        errors = self._market_errors(run_id, inputs, bool(reason))
+        if errors:
+            return {"accepted": False, "errors": errors}
+        computed = self._market(run_id, inputs)
+        new_base = computed["populations"]["new_patients_per_year"]["base"]
+        zeros = [f for f in MARKET_ZERO_FIELDS
+                 if (new_base if f == "new_patients_per_year" else getattr(inputs, f).base) == 0]
         if zeros and not reason:
             errors.append(f"{', '.join(zeros)}: base is 0, so the market is not estimated. Give real values, or "
                           "give market_not_estimated_reason (why the market can't be estimated); the estimate "
                           "must then be 'deprioritize'.")
         if reason and not zeros:
-            errors.append("market_not_estimated_reason is only for a market that is not estimated (eligible_patients, "
-                          "price_rub or packs_per_month at 0). Remove it or set those inputs to 0.")
+            errors.append("market_not_estimated_reason is only for a market that is not estimated "
+                          "(new_patients_per_year, price_rub or packs_per_month at 0). Remove it or set those to 0.")
         if errors:
             return {"accepted": False, "errors": errors}
         self.store.add_record(run_id, "market", "M", task_id, unique_id,
                               {"unique_id": unique_id, "market_inputs": inputs.model_dump(),
                                "market_not_estimated_reason": reason}, replace=True)
-        out = {"accepted": True, "market": market.compute(inputs)}
+        out = {"accepted": True, "market": market.summary(computed)}
         if reason:
             out["note"] = "Market not estimated: the estimate for this candidate must be 'deprioritize'."
         return out
@@ -765,14 +958,20 @@ class Radar:
             return {"accepted": False, "errors": [f"No market inputs for {estimate.unique_id}: "
                                                   "call submit_market first."]}
         errors = self._evidence_errors(run_id, estimate.evidence) + self._handoff_errors(run_id, estimate.handoff)
-        for i, c in enumerate(estimate.competitors):
-            err = self._quote_error(run_id, c.source_id, None, f"competitors[{i}]")
-            if err:
-                errors.append(err)
-        for i, a in enumerate(estimate.russia_alternatives):
-            err = self._quote_error(run_id, a.source_id, None, f"russia_alternatives[{i}]")
-            if err:
-                errors.append(err)
+        refs = [(f"competitors[{i}]", c.source_id) for i, c in enumerate(estimate.competitors)]
+        refs += [(f"russia_alternatives[{i}]", a.source_id) for i, a in enumerate(estimate.russia_alternatives)]
+        refs += [(f"development_history[{i}]", h.source_id) for i, h in enumerate(estimate.development_history)]
+        refs += [("sponsor_russia", estimate.sponsor_russia.source_id), ("novelty", estimate.novelty.source_id)]
+        refs += [("sponsor_portfolio_russia", sid) for sid in estimate.sponsor_portfolio_russia.source_ids]
+        refs += [("russian_trials", sid) for sid in estimate.russian_trials.source_ids]
+        if estimate.reimbursement:
+            refs.append(("reimbursement", estimate.reimbursement.source_id))
+        errors += self._source_errors(run_id, refs)
+        for i, h in enumerate(estimate.development_history):
+            src = self.store.source(run_id, h.source_id)
+            if src and h.registry_id and not sources.quote_in_text(h.registry_id, src["text"]):
+                errors.append(f"development_history[{i}]: registry_id {h.registry_id} does not appear in "
+                              f"{h.source_id}.")
         ly = estimate.launch_year
         if ly:
             err = self._quote_error(run_id, ly.source_id, ly.quote, "launch_year")
@@ -789,9 +988,13 @@ class Radar:
             return {"accepted": False, "errors": errors}
         inputs = MarketInputs.model_validate(saved["market_inputs"])
         data = {**estimate.model_dump(), "market_inputs": inputs.model_dump(), "market_not_estimated_reason": reason}
-        data["market"] = market.compute(inputs)
+        if data["reimbursement"] is None:  # default: the run's market context
+            ctx = self._context(run_id)
+            data["reimbursement"] = ctx["reimbursement"] if ctx else None
+            data["reimbursement_from_context"] = True
+        data["market"] = self._market(run_id, inputs)
         rid = self.store.add_record(run_id, "estimate", "E", task_id, estimate.unique_id, data, replace=True)
-        return {"accepted": True, "record_id": rid, "market": data["market"]}
+        return {"accepted": True, "record_id": rid, "market": market.summary(data["market"])}
 
     # ------------------------------------------------------------------ step: verify
     def submit_verdict(self, task_id: str, verdict: VerdictIn) -> dict:
@@ -823,16 +1026,20 @@ class Radar:
             v = verdicts.get(uid, {})
             rows.append({
                 "unique_id": uid, "name": clusters[uid]["canonical_name"],
+                "pinned": any(m.get("pinned") for m in members),
                 "indications": sorted({m["indication"] for m in members}),
                 "phases": sorted({m["phase"] for m in members}),
-                "countries": sorted({m["country"] for m in members}),
+                "countries": sorted({m["country"] or "GLOBAL" for m in members}),
                 "recommendation": e["recommendation"], "main_reason": e["main_reason"], "main_risk": e["main_risk"],
-                "revenue_base_rub": e["market"]["scenarios"]["base"]["revenue_rub"],
+                "novelty": e["novelty"]["novelty_class"], "sponsor_russia": e["sponsor_russia"]["status"],
+                f"revenue_year{market.RANKING_YEAR}_base_rub": market.ranking_revenue(e["market"]),
                 "market_not_estimated_reason": e.get("market_not_estimated_reason"),
                 "assumption_inputs": e["market"]["assumption_inputs"], "data_gaps": len(e["data_gaps"]),
                 "verdict": v.get("status"), "verdict_missing": v.get("missing", []),
             })
-        return {"candidates": rows}
+        return {"candidates": rows,
+                "note": f"Revenue: base scenario, year {market.RANKING_YEAR} after launch (the monthly model's "
+                        "uptake ramp is usually over by then)."}
 
     def submit_release(self, items: list[ReleaseItem]) -> dict:
         run_id = self._run()
@@ -866,8 +1073,20 @@ class Radar:
             cand = self._candidate_view(run_id, uid)
             est = estimates.get(uid, {})
             src_ids = {ev["source_id"] for ev in est.get("evidence", [])}
+            src_ids |= {h["source_id"] for h in est.get("development_history", [])}
+            for key in ("sponsor_russia", "novelty", "reimbursement"):
+                if (est.get(key) or {}).get("source_id"):
+                    src_ids.add(est[key]["source_id"])
+            for key in ("sponsor_portfolio_russia", "russian_trials"):
+                src_ids |= set((est.get(key) or {}).get("source_ids", []))
             for rec in cand["records"]:
                 src_ids |= {ev["source_id"] for ev in rec["evidence"]}
             items.append({"selection": r, "candidate": cand, "estimate": est, "verdict": verdicts.get(uid),
                           "sources": [self.store.source(run_id, s) | {"text": None} for s in sorted(src_ids)]})
-        return {"run_id": run_id, "items": items}
+        context = self._context(run_id)
+        ctx_sources = []
+        if context:
+            ids = {n["source_id"] for n in context["funnel"] if n.get("source_id")}
+            ids |= {context["guideline"]["source_id"]} - {None}
+            ctx_sources = [self.store.source(run_id, s) | {"text": None} for s in sorted(ids)]
+        return {"run_id": run_id, "context": context, "context_sources": ctx_sources, "items": items}

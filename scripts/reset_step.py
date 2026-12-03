@@ -12,8 +12,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-STEP_RECORDS = {"search": ["target"], "dedup": ["cluster"], "estimate": ["market", "estimate"], "verify": ["verdict"],
-                "final": ["release"]}
+STEP_RECORDS = {"search": ["target"], "dedup": ["cluster"], "context": ["context"], "estimate": ["market", "estimate"],
+                "verify": ["verdict"], "final": ["release"]}
 
 
 def main() -> int:

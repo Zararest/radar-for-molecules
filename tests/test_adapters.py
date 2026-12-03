@@ -34,7 +34,7 @@ def test_committed_claude_adapters_are_current(config):
 def test_codex_files_pin_model_and_effort_of_the_profile(project, config):
     written = adapters.generate(project, config, "codex", "standard")
     assert {str(f.path) for f in written} == {f".codex/agents/radar-{s}.toml"
-                                              for s in ("search", "dedup", "estimate", "verify")}
+                                              for s in ("search", "dedup", "context", "estimate", "verify")}
     profile, models = config.profiles["standard"], config.harness["codex"]
     for f in written:
         text = (project / f.path).read_text(encoding="utf-8")
@@ -61,7 +61,7 @@ def test_preflight_generates_codex_adapters_and_asks_for_restart(project, config
     radar = Radar(project / "runs", project / "domain", config, project)
     first = radar.start_run(RunSpec(**SPEC, harness="codex", profile="smoke"))
     assert first["started"] is False and first["restart_required"] is True
-    assert "restart" in first["message"] and len(first["written"]) == 4
+    assert "restart" in first["message"] and len(first["written"]) == 5
     assert radar.store.active_run() is None
     second = radar.start_run(RunSpec(**SPEC, harness="codex", profile="smoke"))
     assert second["run_id"] and second["harness"] == "codex"
@@ -79,7 +79,7 @@ def test_preflight_refuses_stale_claude_adapters(project, config):
 def test_prepare_harness_and_client_warning(project, config):
     radar = Radar(project / "runs", project / "domain", config, project)
     res = radar.prepare_harness("codex", "smoke")
-    assert res["restart_required"] and len(res["written"]) == 4
+    assert res["restart_required"] and len(res["written"]) == 5
     assert radar.prepare_harness("codex", "smoke")["restart_required"] is False
     with pytest.raises(GateError, match="No adapter writer"):
         radar.prepare_harness("nope")
