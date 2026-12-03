@@ -47,8 +47,9 @@ A separate step, after the completeness check (D15), that re-checks the key clai
 Status: **implemented in the POC** (2026-11-26; extended by D18–D20, D44, D45).
 - Config: `radar.toml` (profiles `smoke`, `test`, `economy`, `standard`, `deep`; every agent step, `context`
   included). Server: `src/radar_mcp/config.py`.
-- Neutral agent definitions: `adapters/agents/`; the neutral main-agent skill: `adapters/skills/radar.md`.
-  Writers per harness: `src/radar_mcp/adapters.py` (`claude`, `codex`); wrapper `scripts/gen_adapters.py`.
+- One instruction source: `instructions/main.md` (main-agent runbook, served by `get_runbook`) and
+  `instructions/agents/` (subagent roles). Writers of thin harness files: `src/radar_mcp/adapters.py` (`claude`,
+  `codex`); wrapper `scripts/gen_adapters.py` (D46).
 - Claude Code files are committed; other harnesses' files are generated on demand by `start_run` (D18).
 - Model self-report (D19), the `smoke` profile and the spending guard (D20), a smoke run per harness (D45).
 

@@ -3,10 +3,23 @@
 An environment that makes agents research drug candidates through a fixed, checkable workflow.
 This is the POC branch: its purpose is to test the workflow and find its weak spots, not to produce good results.
 
-## Running the radar
-Use the `radar` skill (`.claude/skills/radar/SKILL.md`; for Codex `.codex/skills/radar/SKILL.md`, generated on
-demand). The main agent orchestrates; subagents (`.claude/agents/radar-*.md`) do the research through the `radar`
-MCP server. Subagents get a short brief from `get_task` and fetch reference parts with `get_reference` (D38).
+## Запуск радара (running the radar)
+The instructions live in one harness-neutral place and are served by the `radar` MCP server; harness files only
+point to it (D46). Any harness:
+1. Connect the `radar` MCP server: `.mcp.json` at the project root (`.venv/bin/python -m radar_mcp.server`; setup:
+   `scripts/setup.sh`).
+2. Call `get_runbook(harness=<your harness>)` (`claude`, `codex`) and follow the runbook it returns. You are the
+   main agent: you orchestrate; subagents do the research. Each subagent gets only `task_id: T-...`, calls
+   `get_task(task_id, agent_model)` and follows the brief; reference parts come from `get_reference` (D38).
+3. User prompt example: «Запусти радар: рак предстательной железы, период 2026-09-01 — 2026-11-25, страны US, JP,
+   CN, профиль test».
+
+Harness adapters (thin generated pointers; don't edit them):
+- Claude Code (reference harness, committed): skill `.claude/skills/radar/SKILL.md`, subagents `.claude/agents/radar-*.md`.
+- Codex (git-ignored, generated on demand by `start_run` or `radar-mcp adapters --harness codex`): skill
+  `.codex/skills/radar/SKILL.md`, subagents `.codex/agents/radar-*.toml` (model and effort pinned per run profile).
+- Generate or check: `radar-mcp adapters --harness <name> [--profile NAME] [--check]`
+  (same as `.venv/bin/python scripts/gen_adapters.py`). A new harness needs a writer in `src/radar_mcp/adapters.py`.
 
 ## Layout
 - `src/radar_mcp/`: MCP server (Python). `server.py` (MCP tools), `engine.py` (step gates, task isolation, script
@@ -14,13 +27,13 @@ MCP server. Subagents get a short brief from `get_task` and fetch reference part
   model), `links.py` (dedup link proposals), `report.py` (`release.md`), `sources.py` (source cache, PDF, optional
   browser), `registries.py` (data tools for Russian registries, procurement, patents, publications),
   `source_registry.py`, `language.py` (glossary and language lint), `checks.py` + `domain_docs.py` (generated parts of
-  the domain files), `adapters.py` (harness adapters).
+  the domain files), `adapters.py` (runbook for `get_runbook` and the thin harness adapters).
 - `radar.toml`: run profiles (agents per step, work per agent, model tier, effort) and tier → model per harness.
-- `adapters/agents/`: harness-neutral subagent definitions; `adapters/skills/radar.md`: the neutral main-agent skill.
-  `.claude/agents/` and `.claude/skills/radar/` (committed), `.codex/agents/` and `.codex/skills/radar/` (git-ignored,
-  generated on demand by `start_run`) are generated from them by `src/radar_mcp/adapters.py`
-  (`scripts/gen_adapters.py --harness <name>`), with a per-harness section on starting subagents. Don't edit the
-  generated files.
+- `instructions/`: the one instruction source for every harness. `instructions/main.md`: the main-agent runbook
+  (served by `get_runbook` with a generated per-harness section on starting subagents and the domain's final-step
+  rules); `instructions/agents/<step>.md`: subagent roles (frontmatter + a short `get_task` bootstrap).
+  `.claude/agents/` and `.claude/skills/radar/` (committed), `.codex/agents/` and `.codex/skills/radar/` (git-ignored)
+  are thin pointers generated from them by `src/radar_mcp/adapters.py`. Don't edit the generated files.
 - `company_profile.toml` (optional, git-ignored; see `company_profile.example.toml`): the company's capabilities,
   budget and preferred options, frozen into each run (D43).
 - `domain/pharma/`: domain instructions for each step (Russian, fixed sections: decision D33), the source registry
@@ -33,7 +46,7 @@ MCP server. Subagents get a short brief from `get_task` and fetch reference part
 ## Development
 - Setup: `scripts/setup.sh` (creates `.venv` and installs the server). Optional browser fetch for sites that block
   plain HTTP: `.venv/bin/pip install -e '.[browser]' && .venv/bin/playwright install chromium` (D40).
-- After changing `adapters/`, `radar.toml` tiers or `[require_smoke]`: `.venv/bin/python scripts/gen_adapters.py`.
+- After changing `instructions/`, `radar.toml` tiers or `[require_smoke]`: `.venv/bin/python scripts/gen_adapters.py`.
 - After changing `domain/<domain>/sources.toml` or `src/radar_mcp/checks.py`: `.venv/bin/python scripts/gen_domain.py`.
 - Review a run: `.venv/bin/python scripts/run_report.py [run_id]`; language details: `scripts/lang_lint.py [run_id]`;
   tokens and models per agent of a Claude Code session: `scripts/session_report.py <session_id>`.

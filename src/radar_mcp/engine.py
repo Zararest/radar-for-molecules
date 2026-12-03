@@ -108,7 +108,7 @@ class Radar:
         self.domain_root = domain_root
         self._domain_cache: dict[tuple[str, str], object] = {}
         self.config = config
-        # Where adapters/agents/ and the harness agent folders live. None (tests) skips the adapter preflight.
+        # Where instructions/ and the harness agent folders live. None (tests) skips the adapter preflight.
         self.project_root = project_root
 
     # ------------------------------------------------------------------ helpers
@@ -384,6 +384,19 @@ class Radar:
                 "message": f"Adapters for {harness} (subagent files and the main-agent skill radar) were generated in "
                            f"{folders}; restart the session so the harness loads them, then start the run again "
                            "with the radar skill."}
+
+    def get_runbook(self, harness: str, domain: str = "pharma") -> dict:
+        """The main-agent runbook for a harness: instructions/main.md with the harness's section on starting
+        subagents and the domain's final-step rules (D46)."""
+        if self.project_root is None:
+            raise GateError("The server has no project folder for the instructions.")
+        if not (self.domain_root / domain).is_dir():
+            raise GateError(f"Unknown domain '{domain}'. Available: "
+                            f"{sorted(p.name for p in self.domain_root.iterdir() if p.is_dir())}")
+        try:
+            return adapters.runbook(self.project_root, self.config, harness, self.domain_root, domain)
+        except ValueError as e:
+            raise GateError(str(e)) from e
 
     def list_profiles(self) -> dict:
         out = {}

@@ -56,7 +56,7 @@
 
   <!-- Main agent -->
   <rect x="126" y="84" width="1094" height="42" rx="8" fill="#E4DEFA" stroke="#6B5BD2" stroke-width="1.5"/>
-  <text x="673" y="103" class="t b" text-anchor="middle">Main agent · skill «radar»</text>
+  <text x="673" y="103" class="t b" text-anchor="middle">Main agent · skill «radar» → get_runbook</text>
   <text x="673" y="119" class="s" text-anchor="middle">plans search slices · creates tasks · spawns subagents with the spawn spec (agent, model, effort) · closes steps with a decision · sees counts only, never records</text>
 
   <!-- Step headers -->
@@ -315,7 +315,7 @@
   <text x="638" y="730" class="ph">Run profile and harness adapters</text>
   <text x="638" y="750" class="s"><tspan class="b">radar.toml:</tspan> profiles smoke · test (default) · economy · standard · deep; per step: agents,</text>
   <text x="638" y="766" class="s">work per agent, tier, effort. create_tasks returns the spawn spec (tier → model per harness).</text>
-  <text x="638" y="784" class="s"><tspan class="b">Adapters</tspan> from adapters/: .claude/ committed; other harnesses (e.g. Codex) generated on</text>
+  <text x="638" y="784" class="s"><tspan class="b">Adapters</tspan>: thin pointers to instructions/ (get_runbook); .claude/ committed; Codex generated on</text>
   <text x="638" y="800" class="s">demand by start_run, which then answers restart_required.</text>
   <text x="638" y="818" class="s"><tspan class="b">Model self-report</tspan> in get_task: a mismatch is logged (warn) or the task refused (stop).</text>
   <text x="638" y="836" class="s"><tspan class="b">Smoke run first</tspan> on a new harness · <tspan class="b">spending guard:</tspan> research calls per task and</text>

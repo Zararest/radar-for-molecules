@@ -97,7 +97,8 @@ At most 6 records, so at most 6 candidates (plus the pinned slice's records, if 
 3. Subagents call `mcp__radar__*` tools and `WebSearch`. To avoid a permission prompt on every call, choose "always allow" on the first prompts. Alternatively, add `"mcp__radar"` and `"WebSearch"` to `permissions.allow` in your `.claude/settings.local.json`.
 4. Optional: copy `company_profile.example.toml` to `company_profile.toml` and fill it in. Without it, estimates
    list the missing company profile as a data gap (D43).
-5. Ask: «Запусти радар: рак предстательной железы, период 2026-09-01 — 2026-11-25, страны US, JP, CN, профиль test».
+5. Ask (the `radar` skill calls `get_runbook(harness="claude")` and follows the runbook the server returns, D46):
+   «Запусти радар: рак предстательной железы, период 2026-09-01 — 2026-11-25, страны US, JP, CN, профиль test».
    To make sure particular molecules are covered, name them when the main agent asks for обязательные кандидаты
    (`pinned_candidates`): they get their own search slice with no period limit (D31).
 6. `start_run` first checks the harness's subagent files (D18). Claude Code: stale files are refused with the command
@@ -119,8 +120,10 @@ Results are in `runs/<run_id>/`:
 - `runs/radar.db`: everything, including cached source texts
 
 Agent procedures and rules live in `domain/pharma/*.md` (fixed sections, see D33). After changing `sources.toml` or
-`src/radar_mcp/checks.py`, run `.venv/bin/python scripts/gen_domain.py`. To change the subagent bootstrap, edit
-`adapters/agents/*.md` and run `.venv/bin/python scripts/gen_adapters.py`.
+`src/radar_mcp/checks.py`, run `.venv/bin/python scripts/gen_domain.py`. The main-agent runbook is
+`instructions/main.md` (served by `get_runbook`); subagent roles are `instructions/agents/*.md`. After changing
+either, run `.venv/bin/python scripts/gen_adapters.py` (the harness files are thin pointers with input hashes).
+Other harnesses: connect the `radar` MCP server and call `get_runbook(harness=<name>)` (see `AGENTS.md`).
 For Codex, `start_run` with `harness: "codex"` generates `.codex/agents/*.toml` and asks for a session restart (D18); set the real Codex models in `[harness.codex]` of `radar.toml` first. Domain rules in `domain/pharma/*.md` are re-read on every `get_task`.
 
 ## Weak spots already found while building

@@ -11,6 +11,8 @@ Steps: 0 intake → 1 search → 2 dedup → 3 context → 4 estimate → 5 veri
 
 Each column is one step. Agents (purple) submit through MCP tools (blue outline). Every submission goes through script checks (blue). A step closes only when its gate (amber) passes, and then its artifact is frozen.
 Below the columns: the tools every step shares (task tools, data tools, the source cache), and how the run profile and the harness adapters decide which agents run on which models.
+The main agent's runbook comes from the server (`get_runbook(harness)`, source `instructions/main.md`); harness files
+(`.claude/`, `.codex/`) are thin generated pointers (D46).
 
 ## 2. Step order and gates
 

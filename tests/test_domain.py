@@ -70,11 +70,11 @@ def test_every_instruction_file_has_the_fixed_structure():
         assert not unmarked, (name, unmarked)
 
 
-def test_adapters_keep_only_the_bootstrap():
-    for path in (ROOT / "adapters" / "agents").glob("*.md"):
+def test_agent_roles_keep_only_the_bootstrap():
+    for path in (ROOT / "instructions" / "agents").glob("*.md"):
         body = path.read_text(encoding="utf-8").split("---\n", 2)[2]
         assert "get_task" in body and "Последнее сообщение" in body
-        assert len(body.strip().splitlines()) <= 12, path.name  # the procedure lives in domain/
+        assert len(body.strip().splitlines()) <= 5, path.name  # the procedure lives in domain/
 
 
 # ---------------------------------------------------------------- server checks

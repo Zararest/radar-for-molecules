@@ -248,7 +248,7 @@ Each search record states `date_kind`; the server refuses a kind that doesn't fi
 
 ## D33. Fixed structure of the instruction files
 
-Every `domain/pharma/*.md` step file has the same sections in the same order: Цель; Вход и выход; Порядок работы; Правила (each rule marked **Обязательно** / **Желательно** / **Можно**); Источники (registry IDs); Поля (field | what to write | where from | if no data); Что проверяет сервер; Пояснения (optional); Знания специалистов. A test checks the order and the markers. The procedure lives only in the domain files: `adapters/agents/*.md` keep the role, the `get_task` bootstrap and the last-message format. The main-agent skill stays a runbook with the same rule markers.
+Every `domain/pharma/*.md` step file has the same sections in the same order: Цель; Вход и выход; Порядок работы; Правила (each rule marked **Обязательно** / **Желательно** / **Можно**); Источники (registry IDs); Поля (field | what to write | where from | if no data); Что проверяет сервер; Пояснения (optional); Знания специалистов. A test checks the order and the markers. The procedure lives only in the domain files: `instructions/agents/*.md` (formerly `adapters/agents/`) keep the role, the `get_task` bootstrap and the last-message format. The main-agent skill stays a runbook with the same rule markers.
 
 "Что проверяет сервер" is generated from `src/radar_mcp/checks.py` (check, what to do when refused). A test extracts every refusal and warning message of the agent-facing engine code and the schema validators and requires each to match an entry, and every entry to match a message.
 
@@ -305,11 +305,22 @@ An optional `company_profile.toml` at the project root (git-ignored; `company_pr
 
 ## D44. Main-agent skill per harness
 
-The skill's neutral text is `adapters/skills/radar.md`; the adapter writers generate it per harness with a section «Как запускать субагентов» built from `radar.toml`: Claude Code (`.claude/skills/radar/SKILL.md`, committed): the `Agent` tool with `spawn.agent`, `spawn.model`, `spawn.effort`; Codex (`.codex/skills/radar/SKILL.md`, generated on demand with the agent files): start the named custom agent and never pass a model in the text. `gen_adapters.py --check` covers the skill.
+The skill's neutral text is `adapters/skills/radar.md` (now `instructions/main.md`, served by `get_runbook`: D46); the adapter writers generate it per harness with a section «Как запускать субагентов» built from `radar.toml`: Claude Code (`.claude/skills/radar/SKILL.md`, committed): the `Agent` tool with `spawn.agent`, `spawn.model`, `spawn.effort`; Codex (`.codex/skills/radar/SKILL.md`, generated on demand with the agent files): start the named custom agent and never pass a model in the text. `gen_adapters.py --check` covers the skill.
 
 ## D45. A smoke run per harness before other profiles
 
 `[require_smoke]` in `radar.toml` (default true for any harness except `claude`): `start_run` refuses a non-`smoke` profile on a harness until a `smoke` run on it has reached the estimate step (recorded per harness in the `harness_smoke` table).
+
+## D46. One instruction source for every harness
+
+The instructions lived in generated `.claude/` files, which made the project look tied to Claude Code. Now there is one harness-neutral source, and harness files are thin generated pointers:
+- `instructions/main.md`: the main-agent runbook (formerly `adapters/skills/radar.md`). The MCP server serves it with `get_runbook(harness, domain="pharma")`: the runbook with the harness's section «Как запускать субагентов» (from `radar.toml`) and the domain's final-step rules (`domain/<domain>/final.md`, so the main agent no longer reads that file itself). The answer also carries `runbook_hash`.
+- `instructions/agents/<step>.md`: subagent roles: frontmatter (name, step, description, tools) and a 4-line bootstrap (role, `get_task(task_id, agent_model)`, follow the brief, last-message format). Subagents get everything else from `get_task` / `get_reference`, as before.
+- Generated per harness: the skill is frontmatter (name, trigger description) and a short pointer «call `get_runbook(harness=...)` and follow it»; subagent files are frontmatter (tools, model) and the bootstrap (Claude Code `.md`, Codex `.toml` `developer_instructions`).
+- `AGENTS.md`, read by many harnesses, says how to run: connect the `radar` MCP server, call `get_runbook`, follow it; and lists the adapters and `radar-mcp adapters --harness X`.
+- Unchanged: Claude Code files are committed (reference harness), others generated on demand; every generated file carries an input hash, and the skill's header also carries the runbook's hash, so `--check` and the `start_run` preflight still catch a changed runbook. A harness without a writer gets a clear error from `get_runbook`.
+
+**Why:** a runbook served by the server is the same text in every harness and can't drift from the per-harness copies; a new harness needs only a writer for its file formats.
 
 ---
 

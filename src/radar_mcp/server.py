@@ -76,6 +76,14 @@ def _client_name(ctx: Context) -> str | None:
 
 
 @tool
+def get_runbook(harness: str, domain: str = "pharma") -> dict:
+    """[main worker] Call this first when asked to run the radar. Returns the main-agent runbook for your harness
+    (claude, codex): the procedure, how to start subagents in this harness, and the domain's final-step rules.
+    Follow it."""
+    return radar.get_runbook(harness, domain)
+
+
+@tool
 def start_run(spec: RunSpec, ctx: Context) -> dict:
     """[main worker] Start a new run from the validated input (target, period, countries, comments,
     pinned_candidates, profile, harness). Completes the intake step and opens the search step.
@@ -88,7 +96,7 @@ def start_run(spec: RunSpec, ctx: Context) -> dict:
 
 @tool
 def prepare_harness(harness: str, profile: str | None = None) -> dict:
-    """[main worker / setup] Generate the subagent files for a harness (e.g. codex) from adapters/agents/ and
+    """[main worker / setup] Generate the subagent files for a harness (e.g. codex) from instructions/agents/ and
     radar.toml. restart_required: true means files were written and the session must be restarted."""
     return radar.prepare_harness(harness, profile)
 
