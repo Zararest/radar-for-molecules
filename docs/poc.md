@@ -51,7 +51,11 @@ Default profile **`test`** (for the first trial run):
 | verify (completeness) | 2 | 3 candidates | Haiku | low |
 | final | main agent | 1–5 picks | session model | — |
 
-At most 6 records, so at most 6 candidates. Other profiles: `economy`, `standard`, `deep`.
+At most 6 records, so at most 6 candidates. Other profiles: `smoke`, `economy`, `standard`, `deep`.
+
+- **`smoke`**: one agent per step, one record, one candidate, small models, one country. The first run on a new harness must use it.
+- **Spending guard** (per profile, D20): `max_research_calls_per_task` and `max_run_minutes`. Past either, the server stops the run.
+- **Model check** (D19): subagents report their model in `get_task`; mismatches are logged and shown in `run_report.py`.
 
 ## How to run the test
 
@@ -66,14 +70,15 @@ At most 6 records, so at most 6 candidates. Other profiles: `economy`, `standard
    ```
    .venv/bin/python scripts/run_report.py
    ```
-   It covers steps and decisions, each task's research calls, rejections grouped by reason, gate failures, search output and estimates. It is saved as `runs/<run_id>/run_report.md`.
+   It covers steps and decisions, each task's research calls, rejections grouped by reason, gate failures, model mismatches, a guard stop, search output and estimates. It is saved as `runs/<run_id>/run_report.md`.
 
 Results are in `runs/<run_id>/`:
 - `artifacts/`: `run_spec.json` (including the resolved profile), `all_targets.json`, `unique_targets.json`, `estimated_targets.json`, `verified_targets.json`, `release.json`, `release.md`
 - `log.jsonl`: every tool call and every step decision
 - `runs/radar.db`: everything, including cached source texts
 
-To change agent instructions, edit `adapters/agents/*.md` and run `.venv/bin/python scripts/gen_adapters.py`. Domain rules in `domain/pharma/*.md` are re-read on every `get_task`.
+To change agent instructions, edit `adapters/agents/*.md` and run `.venv/bin/python scripts/gen_adapters.py`.
+For Codex, `start_run` with `harness: "codex"` generates `.codex/agents/*.toml` and asks for a session restart (D18); set the real Codex models in `[harness.codex]` of `radar.toml` first. Domain rules in `domain/pharma/*.md` are re-read on every `get_task`.
 
 ## Weak spots already found while building
 

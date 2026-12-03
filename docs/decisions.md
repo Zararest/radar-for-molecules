@@ -163,6 +163,38 @@ The server still **counts** each task's research calls (`ctgov_search`, `fetch_s
 
 **Still limited by the profile:** the number of agents and the work per agent.
 
+## D18. Subagent files per harness, generated on demand
+
+A model named in instructions doesn't pin a subagent's model; only the harness's agent file does.
+- One writer per harness in `src/radar_mcp/adapters.py`: `claude` (`.claude/agents/radar-<step>.md`) and `codex` (`.codex/agents/radar-<step>.toml` with `model` and `model_reasoning_effort`). `scripts/gen_adapters.py` and `radar-mcp adapters` wrap it.
+- Every file carries a hash of its inputs (neutral definition, model, effort).
+- Claude Code files are committed and use the default profile (the spawn spec sets the model per run). Files for other harnesses are git-ignored and generated for the run's profile.
+- `start_run` checks the files of the run's harness. Claude Code: stale files are refused with the command to regenerate. Other harnesses: the server writes them and refuses the run with `restart_required: true`, because the harness loads agent files only at session start.
+- The MCP client name from the handshake is logged with the run; a mismatch with `harness` is a warning.
+
+## D19. Model self-report
+
+`get_task` requires `agent_model`. The server compares it with the model mapped for the step's tier (substring match, so `claude-sonnet-…` matches `sonnet`) and logs `model_mismatch`. Profile option `on_model_mismatch`: `warn` (default) or `stop` (the task is refused). Self-reported, so it is an alarm; D18 is the guarantee.
+
+## D20. Smoke profile and spending guard
+
+- Profile `smoke`: one agent per step, one record, one candidate, small tier. The first run on a new harness uses it.
+- Per profile: `max_research_calls_per_task` and `max_run_minutes` (defaults about 3x the largest seen). Past either, the server marks the run stopped and refuses every step tool; `run_status` still works. This keeps D17: single calls are never refused while the run is going.
+
+## D21. Records are superseded, not deleted
+
+Record IDs continue from the highest existing number per run and kind, in the same transaction as the insert (`COUNT(*) + 1` collided after a replacement). A resubmission marks the previous version `superseded_at`; only current records are read by the workflow, so every version stays in the database.
+
+## D22. Stricter inputs
+
+- Search records need `event_date`: a record without one is refused.
+- `submit_market` refuses `eligible_patients`, `price_rub` or `packs_per_month` at 0 unless `market_not_estimated_reason` is given. The estimate must then be `deprioritize`, and the release says the market was not estimated instead of showing zeros.
+- `launch_year` has the same structure as a market input: a source with a quote that states the year, or an explained assumption.
+
+## D23. Russian release template
+
+`release.md` is Russian throughout: phases, event types, countries, recommendations and market fields have Russian labels; the calculation is described in words; patients and packs are integers in Russian number format; dates are `DD.MM.YYYY`. The completeness line says when the market rests on assumptions.
+
 ---
 
 ## Open questions

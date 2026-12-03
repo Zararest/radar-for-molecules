@@ -76,7 +76,8 @@ class TargetRecordIn(BaseModel):
         "trial_stopped", "submission", "submission_accepted", "approval", "new_indication",
         "rejection", "withdrawal", "other",
     ]
-    event_date: str | None = Field(default=None, pattern=DATE_PATTERN)
+    event_date: str = Field(pattern=DATE_PATTERN, description="Дата события в периоде среза (YYYY, YYYY-MM или "
+                            "YYYY-MM-DD). Обязательна: без даты события запись не принимается")
     publication_date: str | None = Field(default=None, pattern=DATE_PATTERN)
     country: COUNTRIES
     registry: str = Field(description="ClinicalTrials.gov, jRCT, JPRN, ChiCTR, CDE, FDA, PMDA, NMPA, publication, other")
@@ -105,16 +106,29 @@ class ClusterIn(BaseModel):
     notes_for_estimators: str = Field(default="", description="Что важно знать оценщику о кандидате в целом")
 
 
-class MarketInput(BaseModel):
-    base: float = Field(ge=0)
-    low: float | None = Field(default=None, ge=0)
-    high: float | None = Field(default=None, ge=0)
+class SourcedValue(BaseModel):
+    """A number taken from a source (with a quote that states it) or an explained assumption."""
+
     is_assumption: bool = Field(description="true, если значение не взято из источника напрямую (оценено или пересчитано)")
     source_id: str | None = Field(default=None, description="Обязателен, если is_assumption = false")
     quote: str | None = Field(default=None, description="Обязательна, если is_assumption = false: дословная "
-                              "цитата, в которой стоит само число (low, base или high; доля - в процентах)")
+                              "цитата, в которой стоит само число")
     note: str = Field(default="", description="Обязательно, если is_assumption = true: откуда значение "
                       "и как получено")
+
+    @model_validator(mode="after")
+    def _sourced(self) -> "SourcedValue":
+        if not self.is_assumption and (not self.source_id or not self.quote):
+            raise ValueError("a non-assumption value needs source_id and quote")
+        if self.is_assumption and not self.note:
+            raise ValueError("an assumption needs a note explaining it")
+        return self
+
+
+class MarketInput(SourcedValue):
+    base: float = Field(ge=0)
+    low: float | None = Field(default=None, ge=0)
+    high: float | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _check(self) -> "MarketInput":
@@ -122,11 +136,11 @@ class MarketInput(BaseModel):
         hi = self.high if self.high is not None else self.base
         if not lo <= self.base <= hi:
             raise ValueError("expected low <= base <= high")
-        if not self.is_assumption and (not self.source_id or not self.quote):
-            raise ValueError("a non-assumption value needs source_id and quote")
-        if self.is_assumption and not self.note:
-            raise ValueError("an assumption needs a note explaining it")
         return self
+
+
+class LaunchYear(SourcedValue):
+    value: int = Field(ge=2025, le=2045, description="Год возможного запуска в РФ")
 
 
 class MarketInputs(BaseModel):
@@ -177,7 +191,8 @@ class EstimateIn(BaseModel):
     comparability: str = Field(description="Сопоставимы ли группы, конечные точки и сроки наблюдения")
     competitors: list[Competitor] = Field(default_factory=list)
     russia_alternatives: list[RussianAlternative] = Field(default_factory=list)
-    launch_year: int | None = Field(default=None, ge=2025, le=2045)
+    launch_year: LaunchYear | None = Field(
+        default=None, description="Год запуска: источник с цитатой, где стоит год, или допущение с объяснением")
     patents_rights: str = Field(description="Кому принадлежат права, патенты, территория")
     recommendation: Literal["develop", "license", "manufacture", "watch", "deprioritize"]
     main_reason: str = Field(min_length=5)

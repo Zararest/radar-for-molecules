@@ -5,12 +5,14 @@ from __future__ import annotations
 import functools
 import json
 import os
+import sys
 import time
 import traceback
 from pathlib import Path
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 
+from . import adapters
 from .config import load_config
 from .engine import NOT_COUNTED_TOOLS, GateError, Radar
 from .schemas import ClusterIn, EstimateIn, MarketInputs, ReleaseItem, RunSpec, SearchTaskIn, TargetRecordIn, VerdictIn
@@ -21,7 +23,7 @@ DOMAIN_DIR = Path(os.environ.get("RADAR_DOMAIN_DIR", PROJECT_ROOT / "domain"))
 CONFIG_PATH = Path(os.environ.get("RADAR_CONFIG", PROJECT_ROOT / "radar.toml"))
 
 mcp = MCPServer("radar")
-radar = Radar(RUNS_DIR, DOMAIN_DIR, load_config(CONFIG_PATH))
+radar = Radar(RUNS_DIR, DOMAIN_DIR, load_config(CONFIG_PATH), PROJECT_ROOT)
 
 
 def _short(obj, limit: int = 3000) -> str:
@@ -48,7 +50,8 @@ def logged(fn):
                                                         "trace": traceback.format_exc()[-2000:]})
         radar.store.log(radar.store.active_run(), {
             "event": "tool_call", "tool": fn.__name__, "task_id": kwargs.get("task_id"), "ok": ok,
-            "seconds": round(time.monotonic() - started, 2), "args": _short(kwargs), "result": _short(result),
+            "seconds": round(time.monotonic() - started, 2),
+            "args": _short({k: v for k, v in kwargs.items() if k != "ctx"}), "result": _short(result),
         })
         return result
 
@@ -60,11 +63,29 @@ def tool(fn):
 
 
 # ----------------------------------------------------------------- main worker
+def _client_name(ctx: Context) -> str | None:
+    """The MCP client's name from the initialize handshake (clientInfo), if the client sent one."""
+    try:
+        params = ctx.session.client_params
+        return params.client_info.name if params else None
+    except Exception:  # no session (direct call) or an SDK change: the name is optional
+        return None
+
+
 @tool
-def start_run(spec: RunSpec) -> dict:
-    """[main worker] Start a new run from the validated input (target, period, countries, comments).
-    Completes the intake step and opens the search step."""
-    return radar.start_run(spec)
+def start_run(spec: RunSpec, ctx: Context) -> dict:
+    """[main worker] Start a new run from the validated input (target, period, countries, comments, profile,
+    harness). Completes the intake step and opens the search step.
+    First checks the harness's subagent files: if they had to be (re)generated, the run does not start and the
+    result has restart_required: true. Restart the session, then call start_run again."""
+    return radar.start_run(spec, client=_client_name(ctx))
+
+
+@tool
+def prepare_harness(harness: str, profile: str | None = None) -> dict:
+    """[main worker / setup] Generate the subagent files for a harness (e.g. codex) from adapters/agents/ and
+    radar.toml. restart_required: true means files were written and the session must be restarted."""
+    return radar.prepare_harness(harness, profile)
 
 
 @tool
@@ -110,10 +131,10 @@ def submit_release(items: list[ReleaseItem]) -> dict:
 
 # ----------------------------------------------------------------- subagents
 @tool
-def get_task(task_id: str) -> dict:
+def get_task(task_id: str, agent_model: str) -> dict:
     """[subagent] Get your task: instructions (brief), input data, exact output schema and allowed tools.
-    Call this first."""
-    return radar.get_task(task_id)
+    Call this first. agent_model = the name or ID of the model you run on, as you know it."""
+    return radar.get_task(task_id, agent_model)
 
 
 @tool
@@ -177,10 +198,13 @@ def submit_clusters(task_id: str, clusters: list[ClusterIn]) -> dict:
 
 
 @tool
-def submit_market(task_id: str, unique_id: str, inputs: MarketInputs) -> dict:
+def submit_market(task_id: str, unique_id: str, inputs: MarketInputs,
+                  market_not_estimated_reason: str | None = None) -> dict:
     """[estimate] Save the market inputs of one candidate and return the demand/revenue calculation
-    (low/base/high). A sourced value must be stated in its quote. Resubmitting replaces the inputs."""
-    return radar.submit_market(task_id, unique_id, inputs)
+    (low/base/high). A sourced value must be stated in its quote. Resubmitting replaces the inputs.
+    eligible_patients, price_rub or packs_per_month at 0 is refused unless market_not_estimated_reason says why
+    the market can't be estimated; the estimate must then be 'deprioritize'."""
+    return radar.submit_market(task_id, unique_id, inputs, market_not_estimated_reason)
 
 
 @tool
@@ -198,6 +222,9 @@ def submit_verdict(task_id: str, verdict: VerdictIn) -> dict:
 
 
 def main() -> None:
+    """Default: the stdio MCP server. `radar-mcp adapters --harness <name> [--check]` generates adapter files."""
+    if len(sys.argv) > 1 and sys.argv[1] == "adapters":
+        sys.exit(adapters.cli(sys.argv[2:], PROJECT_ROOT, CONFIG_PATH))
     mcp.run()
 
 

@@ -9,6 +9,11 @@
 # Model and effort are returned to the main agent as a spawn spec; the harness applies them.
 # After changing tiers or the default profile, regenerate harness adapters:
 #   .venv/bin/python scripts/gen_adapters.py
+# Adapters for other harnesses (e.g. --harness codex) are generated on demand by start_run.
+#
+# Per profile (optional, defaults in config.py):
+#   on_model_mismatch = "warn" | "stop"   what get_task does when an agent reports another model
+#   max_research_calls_per_task, max_run_minutes   spending guard: past either, the server stops the run
 
 default_profile = "test"
 default_harness = "claude"
@@ -18,7 +23,40 @@ small = "haiku"
 medium = "sonnet"
 large = "opus"
 
+# Codex: placeholder model names. Set them to the models available in your Codex account.
+[harness.codex]
+small = "gpt-6-luna"
+medium = "gpt-6.2-sol"
+large = "gpt-6.2-astra"
+
 # ---------------------------------------------------------------- profiles
+
+[profiles.smoke]
+description = "Пробный запуск: по одному агенту на шаг, 1 запись, 1 кандидат, младшие модели. Обязателен первым на новом харнессе; одна страна"
+
+[profiles.smoke.search]
+max_agents = 1
+max_records_per_agent = 1
+tier = "small"
+effort = "low"
+
+[profiles.smoke.dedup]
+max_agents = 1
+tier = "small"
+effort = "low"
+
+[profiles.smoke.estimate]
+max_agents = 1
+candidates_per_agent = 1
+tier = "small"
+effort = "low"
+
+[profiles.smoke.verify]
+max_agents = 1
+candidates_per_agent = 1
+tier = "small"
+effort = "low"
+
 
 [profiles.test]
 description = "Тестовый запуск: несколько агентов Sonnet (поиск, оценка) и Haiku (повторы, проверка), по 2 записи на срез, 1 кандидат на оценщика"

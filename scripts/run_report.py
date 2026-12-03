@@ -27,7 +27,8 @@ def main() -> int:
     db.row_factory = sqlite3.Row
     run_id = sys.argv[1] if len(sys.argv) > 1 else db.execute("SELECT value FROM meta WHERE key='active_run'").fetchone()[0]
     spec = json.loads(db.execute("SELECT spec FROM runs WHERE run_id=?", (run_id,)).fetchone()["spec"])
-    current = db.execute("SELECT current_step FROM runs WHERE run_id=?", (run_id,)).fetchone()["current_step"]
+    run = dict(db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone())
+    current = run["current_step"]
     log = [json.loads(line) for line in (RUNS / run_id / "log.jsonl").read_text(encoding="utf-8").splitlines()]
     calls = [e for e in log if e["event"] == "tool_call"]
 
@@ -35,7 +36,10 @@ def main() -> int:
     out += [f"- Target: {spec['target']} · period {spec['period_from']} — {spec['period_to']} · countries {', '.join(spec['countries'])}",
             f"- Profile: **{spec.get('profile')}** · harness {spec.get('harness')} · models {spec.get('models')}",
             f"- Current step: **{current}** · tool calls logged: {len(calls)} "
-            f"(rejected or failed: {sum(1 for c in calls if not c['ok'])})", ""]
+            f"(rejected or failed: {sum(1 for c in calls if not c['ok'])})"]
+    if run.get("stopped_reason"):
+        out.append(f"- **Stopped by the spending guard:** {run['stopped_reason']}")
+    out.append("")
 
     out += ["## Steps", "", "| Step | Status | Decision |", "|---|---|---|"]
     for r in db.execute("SELECT step, status, decision FROM steps WHERE run_id=? ORDER BY rowid", (run_id,)):
@@ -74,12 +78,19 @@ def main() -> int:
     gates = [e for e in log if e["event"] == "gate_failed"]
     out += ["", "## Gate failures", ""]
     out += [f"- {g['step']}: {cut('; '.join(g['issues']), 200)}" for g in gates] or ["- none"]
+    mismatches = [e for e in log if e["event"] == "model_mismatch"]
+    out += ["", "## Model mismatches (agent's self-report vs. expected)", ""]
+    out += [f"- {e['task_id']} ({e['step']}): expected {e['expected']}, reported {cut(e['reported'], 60)} · "
+            f"policy {e['policy']}" for e in mismatches] or ["- none"]
     exc = [e for e in log if e["event"] == "tool_exception"]
     out += ["", "## Server exceptions", ""]
     out += [f"- {e['tool']}: {cut(e['trace'].strip().splitlines()[-1], 200)}" for e in exc] or ["- none"]
 
-    def records(kind):
-        rows = db.execute("SELECT data FROM records WHERE run_id=? AND kind=?", (run_id, kind)).fetchall()
+    has_superseded = "superseded_at" in {r["name"] for r in db.execute("PRAGMA table_info(records)")}
+
+    def records(kind):  # current versions only
+        current = " AND superseded_at IS NULL" if has_superseded else ""
+        rows = db.execute(f"SELECT data FROM records WHERE run_id=? AND kind=?{current}", (run_id, kind)).fetchall()
         return [json.loads(r["data"]) for r in rows]
 
     targets = records("target")

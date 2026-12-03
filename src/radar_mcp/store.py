@@ -13,7 +13,7 @@ from .schemas import STEPS
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS runs (
-    run_id TEXT PRIMARY KEY, spec TEXT, created_at TEXT, current_step TEXT);
+    run_id TEXT PRIMARY KEY, spec TEXT, created_at TEXT, current_step TEXT, stopped_reason TEXT);
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT, step TEXT, status TEXT, started_at TEXT, completed_at TEXT,
     decision TEXT, gate_report TEXT, PRIMARY KEY (run_id, step));
@@ -26,8 +26,10 @@ CREATE TABLE IF NOT EXISTS sources (
     fetched_at TEXT, sha256 TEXT, text TEXT, PRIMARY KEY (run_id, source_id));
 CREATE TABLE IF NOT EXISTS records (
     record_id TEXT, run_id TEXT, kind TEXT, task_id TEXT, ref TEXT,
-    data TEXT, created_at TEXT, PRIMARY KEY (run_id, record_id));
+    data TEXT, created_at TEXT, superseded_at TEXT, PRIMARY KEY (run_id, record_id));
 """
+# Columns added after the first runs: (table, column, type). Added to older databases on open.
+MIGRATIONS = [("runs", "stopped_reason", "TEXT"), ("records", "superseded_at", "TEXT")]
 
 ARTIFACT_NAMES = {
     "search": "all_targets.json",
@@ -53,6 +55,9 @@ class Store:
         self.db = sqlite3.connect(runs_dir / "radar.db", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        for table, column, ctype in MIGRATIONS:
+            if column not in {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ctype}")
         self.db.commit()
 
     # ---------- runs and steps ----------
@@ -68,7 +73,8 @@ class Store:
 
     def create_run(self, spec: dict) -> str:
         run_id = "R" + datetime.now().strftime("%Y%m%d-%H%M%S")
-        self.db.execute("INSERT INTO runs VALUES (?,?,?,?)", (run_id, json.dumps(spec, ensure_ascii=False), now(), "search"))
+        self.db.execute("INSERT INTO runs (run_id, spec, created_at, current_step) VALUES (?,?,?,?)",
+                        (run_id, json.dumps(spec, ensure_ascii=False), now(), "search"))
         for step in STEPS:
             status = "completed" if step == "intake" else ("open" if step == "search" else "locked")
             self.db.execute(
@@ -84,6 +90,17 @@ class Store:
 
     def spec(self, run_id: str) -> dict:
         return json.loads(self.db.execute("SELECT spec FROM runs WHERE run_id=?", (run_id,)).fetchone()["spec"])
+
+    def created_at(self, run_id: str) -> datetime:
+        row = self.db.execute("SELECT created_at FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        return datetime.fromisoformat(row["created_at"])
+
+    def stopped_reason(self, run_id: str) -> str | None:
+        return self.db.execute("SELECT stopped_reason FROM runs WHERE run_id=?", (run_id,)).fetchone()["stopped_reason"]
+
+    def stop_run(self, run_id: str, reason: str) -> None:
+        self.db.execute("UPDATE runs SET stopped_reason=? WHERE run_id=? AND stopped_reason IS NULL", (reason, run_id))
+        self.db.commit()
 
     def current_step(self, run_id: str) -> str:
         return self.db.execute("SELECT current_step FROM runs WHERE run_id=?", (run_id,)).fetchone()["current_step"]
@@ -179,26 +196,51 @@ class Store:
         return [dict(r) for r in rows]
 
     # ---------- records ----------
-    def add_record(self, run_id: str, kind: str, prefix: str, task_id: str | None, ref: str | None, data: dict) -> str:
-        n = self.db.execute("SELECT COUNT(*) c FROM records WHERE run_id=? AND kind=?", (run_id, kind)).fetchone()["c"]
-        record_id = f"{prefix}-{n + 1:04d}"
-        self.db.execute(
-            "INSERT INTO records VALUES (?,?,?,?,?,?,?)",
-            (record_id, run_id, kind, task_id, ref, json.dumps(data, ensure_ascii=False), now()),
-        )
-        self.db.commit()
-        return record_id
+    def add_record(self, run_id: str, kind: str, prefix: str, task_id: str | None, ref: str | None, data: dict,
+                   replace: bool = False) -> str:
+        """Add one record. replace=True marks the current records of this kind and ref as superseded."""
+        return self.add_records(run_id, kind, prefix, task_id, [(ref, data)], "ref" if replace else None)[0]
 
-    def delete_records(self, run_id: str, kind: str, ref: str | None = None) -> None:
-        if ref is None:
-            self.db.execute("DELETE FROM records WHERE run_id=? AND kind=?", (run_id, kind))
-        else:
-            self.db.execute("DELETE FROM records WHERE run_id=? AND kind=? AND ref=?", (run_id, kind, ref))
-        self.db.commit()
+    def add_records(self, run_id: str, kind: str, prefix: str, task_id: str | None,
+                    items: list[tuple[str | None, dict]], replace: str | None = None) -> list[str]:
+        """Add records in one transaction. IDs continue from the highest existing number of this kind.
+        replace: None keeps current records; "ref" supersedes current records with the same ref as an item;
+        "all" supersedes every current record of the kind. Superseded records are kept, not deleted."""
+        ts = now()
+        if not self.db.in_transaction:
+            self.db.execute("BEGIN IMMEDIATE")
+        try:
+            row = self.db.execute(
+                "SELECT MAX(CAST(substr(record_id, ?) AS INTEGER)) m FROM records WHERE run_id=? AND kind=?",
+                (len(prefix) + 2, run_id, kind)).fetchone()
+            n = row["m"] or 0
+            if replace == "all":
+                self.db.execute("UPDATE records SET superseded_at=? WHERE run_id=? AND kind=? AND superseded_at IS NULL",
+                                (ts, run_id, kind))
+            elif replace == "ref":
+                for ref, _ in items:
+                    self.db.execute("UPDATE records SET superseded_at=? WHERE run_id=? AND kind=? AND ref=? "
+                                    "AND superseded_at IS NULL", (ts, run_id, kind, ref))
+            ids = []
+            for ref, data in items:
+                n += 1
+                record_id = f"{prefix}-{n:04d}"
+                self.db.execute(
+                    "INSERT INTO records (record_id, run_id, kind, task_id, ref, data, created_at) VALUES (?,?,?,?,?,?,?)",
+                    (record_id, run_id, kind, task_id, ref, json.dumps(data, ensure_ascii=False), ts),
+                )
+                ids.append(record_id)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+        return ids
 
     def records(self, run_id: str, kind: str) -> list[dict]:
+        """Current (not superseded) records of a kind."""
         rows = self.db.execute(
-            "SELECT record_id, task_id, ref, data, created_at FROM records WHERE run_id=? AND kind=? ORDER BY record_id",
+            "SELECT record_id, task_id, ref, data, created_at FROM records "
+            "WHERE run_id=? AND kind=? AND superseded_at IS NULL ORDER BY record_id",
             (run_id, kind),
         ).fetchall()
         out = []

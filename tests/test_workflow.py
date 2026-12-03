@@ -108,7 +108,8 @@ def test_full_run_and_gates(radar):
 
     # Estimate: server computes the market
     (t_es,) = radar.create_tasks("estimate")["task_ids"]
-    task = radar.get_task(t_es)
+    task = radar.get_task(t_es, "claude-sonnet-4-6")
+    assert "warnings" not in task
     assert task["input"]["items"] == [{"unique_id": "U-001", "name": "XYZ-101"}]
     item = radar.get_item(t_es, "U-001")
     assert item["candidate"]["records"][0]["handoff"]["useful_sources"][0]["source_id"] == sid
@@ -153,6 +154,11 @@ def test_full_run_and_gates(radar):
         assert (run_dir / "artifacts" / name).exists(), name
     md = (run_dir / "artifacts" / "release.md").read_text(encoding="utf-8")
     assert "XYZ-101" in md and "28 800 000 ₽" in md
+    # Russian template (F1): labels, integers, dates, no raw formula
+    assert "| Базовый | 120 | 720 | 28 800 000 ₽ |" in md
+    assert "США" in md and "Япония" in md and "II фаза" in md and "регистрация исследования 01.10.2026" in md
+    assert "Период: 01.09.2026 — 25.11.2026" in md and "досье неполное" in md
+    assert "численность когорты" in md and "treated" not in md and "eligible_patients" not in md
     steps = [json.loads(line) for line in (run_dir / "log.jsonl").read_text().splitlines()]
     assert [s["step"] for s in steps if s["event"] == "step_completed"] == [
         "intake", "search", "dedup", "estimate", "verify", "final"]
@@ -170,7 +176,7 @@ def test_profile_limits_and_call_counting(radar):
     res = radar.create_tasks("search", [SearchTaskIn(country="US", focus="trials")])
     assert res["spawn"] == {"agent": "radar-search", "model": "sonnet", "tier": "medium", "effort": "medium"}
     (task_id,) = res["task_ids"]
-    task = radar.get_task(task_id)
+    task = radar.get_task(task_id, "sonnet")
     assert task["max_records"] == 2 and "budget" not in task
 
     # Records per agent come from the profile (2 in 'test')
@@ -282,3 +288,151 @@ def test_numbers_in_quote():
     assert value_in_quote([59405], "59,405 new cases")
     assert value_in_quote([0.2], "20%")
     assert not value_in_quote([0.181], "8,1%")
+
+
+def _to_estimate(radar, **spec):
+    """Run search and dedup with one record; return (source_id, estimate task_id)."""
+    radar.start_run(RunSpec(target="prostate cancer", period_from="2026-09-01", period_to="2026-11-25",
+                            countries=["US"], **spec))
+    run_id = radar.store.active_run()
+    (t,) = radar.create_tasks("search", [SearchTaskIn(country="US", focus="trials")])["task_ids"]
+    sid = radar.store.add_source(run_id, "https://clinicaltrials.gov/study/NCT01234567", "XYZ-101", "ctgov",
+                                 SOURCE_TEXT)
+    rid = radar.add_target_record(t, _record(sid))["record_id"]
+    radar.complete_task(t, "one record found")
+    radar.complete_step("search", "Search done for the test candidate.")
+    (t,) = radar.create_tasks("dedup")["task_ids"]
+    radar.submit_clusters(t, [ClusterIn(member_record_ids=[rid], canonical_name="XYZ-101", rationale="single")])
+    radar.complete_task(t, "one cluster made")
+    radar.complete_step("dedup", "Single record, single candidate.")
+    (t,) = radar.create_tasks("estimate")["task_ids"]
+    return sid, t
+
+
+def test_record_ids_do_not_collide_after_replacement(radar):
+    # B1: IDs were COUNT(*)+1, so replacing the 2nd of 3 estimates produced an existing ID.
+    radar.start_run(RunSpec(target="prostate cancer", period_from="2026-09-01", period_to="2026-11-25",
+                            countries=["US"]))
+    run_id = radar.store.active_run()
+    for uid in ("U-001", "U-002", "U-003"):
+        radar.store.add_record(run_id, "estimate", "E", None, uid, {"unique_id": uid, "v": 1}, replace=True)
+    rid = radar.store.add_record(run_id, "estimate", "E", None, "U-002", {"unique_id": "U-002", "v": 2},
+                                 replace=True)
+    assert rid == "E-0004"
+    current = radar.store.records(run_id, "estimate")
+    assert [(r["unique_id"], r["v"]) for r in current] == [("U-001", 1), ("U-003", 1), ("U-002", 2)]
+    old = radar.store.db.execute("SELECT superseded_at FROM records WHERE run_id=? AND record_id='E-0002'",
+                                 (run_id,)).fetchone()
+    assert old["superseded_at"]  # kept, marked superseded
+
+
+def test_resubmitted_clusters_supersede_the_old_grouping(radar):
+    sid, _ = _to_estimate(radar)
+    run_id = radar.store.active_run()
+    rows = radar.store.db.execute("SELECT COUNT(*) c FROM records WHERE run_id=? AND kind='cluster'",
+                                  (run_id,)).fetchone()
+    assert rows["c"] == 1 and len(radar.store.records(run_id, "cluster")) == 1
+
+
+def test_event_date_is_required():
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError, match="event_date"):
+        _record("S-0001", event_date=None)
+
+
+def test_zero_market_needs_reason_and_deprioritize(radar):
+    sid, t = _to_estimate(radar)
+    zero = MarketInputs.model_validate({**MARKET, "eligible_patients": _inp(0)})
+    res = radar.submit_market(t, "U-001", zero)
+    assert res["accepted"] is False and "market_not_estimated_reason" in res["errors"][0]
+    full = MarketInputs.model_validate(MARKET)
+    assert radar.submit_market(t, "U-001", full, "no data")["accepted"] is False  # reason without zeros
+    assert radar.submit_market(t, "U-001", zero, "Нет данных о численности когорты в РФ")["accepted"]
+    res = radar.submit_estimate(t, _estimate("U-001", sid))  # 'watch'
+    assert res["accepted"] is False and "deprioritize" in res["errors"][0]
+    est = _estimate("U-001", sid).model_copy(update={"recommendation": "deprioritize"})
+    assert radar.submit_estimate(t, est)["accepted"]
+    radar.complete_task(t, "estimated U-001")
+    radar.complete_step("estimate", "Estimated the single candidate.")
+    (t,) = radar.create_tasks("verify")["task_ids"]
+    radar.submit_verdict(t, VerdictIn(unique_id="U-001", status="complete",
+                                      checklist=[{"item": "all", "result": "present"}]))
+    radar.complete_task(t, "checked U-001")
+    radar.complete_step("verify", "One dossier checked, complete.")
+    assert radar.get_final_candidates()["candidates"][0]["market_not_estimated_reason"]
+    radar.submit_release([ReleaseItem(unique_id="U-001", rank=1, selection_rationale="only candidate")])
+    radar.complete_step("final", "Released the single candidate for the test.")
+    md = (radar.store.run_dir(radar.store.active_run()) / "artifacts" / "release.md").read_text(encoding="utf-8")
+    assert "рынок не оценивался: Нет данных о численности когорты в РФ" in md
+    assert "| Базовый |" not in md and "досье полное; рынок не оценивался" in md
+
+
+def test_launch_year_is_sourced_or_explained(radar):
+    sid, t = _to_estimate(radar)
+    radar.submit_market(t, "U-001", MarketInputs.model_validate(MARKET))
+
+    def with_year(ly):
+        return EstimateIn.model_validate({**_estimate("U-001", sid).model_dump(), "launch_year": ly})
+
+    with pytest.raises(ValueError):  # an assumption needs a note
+        with_year({"value": 2030, "is_assumption": True})
+
+    res = radar.submit_estimate(t, with_year({"value": 2030, "is_assumption": False, "source_id": sid,
+                                              "quote": "Last update posted: 2026-10-01"}))
+    assert res["accepted"] is False and "launch_year" in res["errors"][0]
+    assert radar.submit_estimate(t, with_year({"value": 2026, "is_assumption": False, "source_id": sid,
+                                               "quote": "Last update posted: 2026-10-01"}))["accepted"]
+    assert radar.submit_estimate(t, with_year({"value": 2031, "is_assumption": True,
+                                               "note": "phase 2 ends 2027 + 4 years"}))["accepted"]
+
+
+def test_model_mismatch_warns_or_stops(radar):
+    sid, t = _to_estimate(radar)
+    res = radar.get_task(t, "gpt-6.2-sol")  # profile 'test' expects sonnet for estimate
+    assert "Model mismatch" in res["warnings"][0]
+    run_id = radar.store.active_run()
+    log = (radar.store.run_dir(run_id) / "log.jsonl").read_text(encoding="utf-8")
+    assert '"event": "model_mismatch"' in log
+    spec = radar.store.spec(run_id)
+    spec["guard"]["on_model_mismatch"] = "stop"
+    radar.store.db.execute("UPDATE runs SET spec=? WHERE run_id=?", (json.dumps(spec), run_id))
+    with pytest.raises(GateError, match="Model mismatch"):
+        radar.get_task(t, "gpt-6.2-sol")
+    assert "warnings" not in radar.get_task(t, "claude-sonnet-4-6")
+
+
+def test_smoke_profile(radar):
+    smoke = radar.config.profiles["smoke"]
+    assert all(smoke.step(s).max_agents == 1 and smoke.step(s).tier == "small"
+               for s in ("search", "dedup", "estimate", "verify"))
+    assert smoke.search.max_records_per_agent == 1
+    assert smoke.estimate.candidates_per_agent == 1 and smoke.verify.candidates_per_agent == 1
+
+
+def test_spending_guard_stops_the_run(radar):
+    radar.config.profiles["test"].max_research_calls_per_task = 5
+    radar.start_run(RunSpec(target="prostate cancer", period_from="2026-09-01", period_to="2026-11-25",
+                            countries=["US"]))
+    run_id = radar.store.active_run()
+    (t,) = radar.create_tasks("search", [SearchTaskIn(country="US", focus="trials")])["task_ids"]
+    for _ in range(5):
+        radar.count_call(t)  # counted, never refused below the guard
+    with pytest.raises(GateError, match="stopped by the spending guard"):
+        radar.count_call(t)
+    assert radar.store.task(run_id, t)["tool_calls"] == 6
+    with pytest.raises(GateError, match="stopped"):
+        radar.get_task(t, "sonnet")
+    with pytest.raises(GateError, match="stopped"):
+        radar.complete_step("search", "Trying to continue a stopped run.")
+    status = radar.status()
+    assert "max_research_calls_per_task" in status["stopped_reason"]
+
+
+def test_run_time_guard(radar):
+    radar.start_run(RunSpec(target="prostate cancer", period_from="2026-09-01", period_to="2026-11-25",
+                            countries=["US"]))
+    run_id = radar.store.active_run()
+    radar.store.db.execute("UPDATE runs SET created_at='2026-01-01T00:00:00+00:00' WHERE run_id=?", (run_id,))
+    with pytest.raises(GateError, match="max_run_minutes"):
+        radar.create_tasks("search", [SearchTaskIn(country="US", focus="trials")])
+    assert radar.status()["stopped_reason"]

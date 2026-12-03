@@ -23,6 +23,12 @@ class StepLimits(BaseModel):
 
 class Profile(BaseModel):
     description: str = ""
+    # What get_task does when an agent reports a model other than the one mapped for its step's tier.
+    on_model_mismatch: Literal["warn", "stop"] = "warn"
+    # Spending guard: past either limit the server stops the whole run (single calls are never refused, D17).
+    # Defaults are about 3x the largest values seen in test runs.
+    max_research_calls_per_task: int = Field(default=200, ge=1)
+    max_run_minutes: int = Field(default=450, ge=1)
     search: StepLimits
     dedup: StepLimits
     estimate: StepLimits
