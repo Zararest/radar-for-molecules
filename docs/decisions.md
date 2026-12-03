@@ -1,8 +1,6 @@
 # Project decisions
 
 The decisions made so far for the Radar for Molecules environment, with the reasoning behind each.
-The original task is the "Izvarino Pharma: Radar of promising drug molecules" case.
-Background web research is in `../research/`. It was collected from search snippets and has not been verified.
 
 Status: **accepted** unless marked otherwise. Date: 2026-11-25.
 
@@ -10,22 +8,21 @@ Status: **accepted** unless marked otherwise. Date: 2026-11-25.
 
 ## D1. Product goal
 
-Build a **reusable, maintainable environment**, not a one-off solution to the case.
+Build a **reusable, maintainable environment**, not a one-off solution.
 The pharma radar is the first domain the environment runs. The environment itself must work with any model and any field.
 The code follows standard engineering practice.
 
-**Why:** a single, well-built tool serves both the case presentation and real use afterwards.
+**Why:** a single, well-built tool serves every later use of the radar.
 
 ## D2. Competitive advantage
 
-The competing baseline simply asks ChatGPT for candidates.
-We aim to beat it through **process, not model choice**:
+The quality bar is higher than a single chat-model answer, reached through **process, not model choice**:
 - a fixed, multi-agent workflow
 - deterministic scripts for every data-processing step
 - forced deep research, where every claim needs a source
 - knowledge from the team's pharma and business specialists
 
-## D3. Priorities (from the case's judging criteria)
+## D3. Priorities
 
 1. Run time and cost
 2. Few manual fixes
@@ -121,7 +118,6 @@ Design proposal: `step-verification.md`.
 ## D12. Artifact gates between workflow steps
 
 After each step there must be an artifact in a specified format. Without it, the harness can't move to the next step.
-The workflow proposal is in `workflow.md`. The review with suggested changes is in `workflow-review.md` and is still under discussion.
 
 ## D13. Context and isolation
 
@@ -147,7 +143,7 @@ It doesn't re-check each claim on its merits.
 - **Agent:** a checklist; each item is present, missing or unclear.
 - **Verdict:** `complete` or `incomplete`, with what to add.
 
-Re-checking results against sources may become a separate, optional step (F3). Source: run 1 findings (`poc-run-1.md`).
+Re-checking results against sources may become a separate, optional step (F3).
 
 ## D16. Handoff between steps
 
@@ -163,7 +159,7 @@ Tool calls aren't limited by the server. Economy is asked for in the agents' ins
 
 The server still **counts** each task's research calls (`ctgov_search`, `fetch_source`, `read_source`, `find_in_source`, `get_records`) for the run report.
 
-**Why:** in run 1, hard per-agent call limits blocked agents from handing in finished work (`poc-run-1.md`, V2).
+**Why:** hard per-agent call limits blocked agents from handing in finished work.
 
 **Still limited by the profile:** the number of agents and the work per agent.
 
@@ -171,12 +167,11 @@ The server still **counts** each task's research calls (`ctgov_search`, `fetch_s
 
 ## Open questions
 
-- Which workflow changes from `workflow-review.md` (C1–C11) to accept.
 - Proposed features in `features.md` (F1: record explorer).
 - How the server calls verifier subagents: direct LLM API, MCP sampling or a headless CLI. See `step-verification.md`.
 - Bundling tool for the executable (PyInstaller, Nuitka, PyApp, …) and the target operating systems.
 - How harness-specific adapters are structured (subagents, step order).
 - Output formats for the dossiers and the revenue model.
-- The disease area for the case demo and the snapshot periods (to be chosen after the first results).
+- The disease areas and snapshot periods for demonstration runs.
 - The language of code and code comments.
 - The research workflow itself (next discussion).

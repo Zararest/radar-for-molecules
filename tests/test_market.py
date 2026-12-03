@@ -9,7 +9,7 @@ def _inp(base, **kw):
     return {"base": base, "is_assumption": True, "note": "test", **kw}
 
 
-def test_case_example_from_presentation():
+def test_reference_example():
     # Slide 8: 1000 patients, 60% access, 20% prescribed, 6 months x 1 pack, 40 000 RUB -> 120 / 720 / 28.8M
     inputs = MarketInputs(
         eligible_patients=_inp(1000), access_share=_inp(0.6), prescription_share=_inp(0.2),

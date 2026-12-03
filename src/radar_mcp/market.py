@@ -1,4 +1,4 @@
-"""Deterministic Russian demand/revenue calculation (case slide 8)."""
+"""Deterministic Russian demand/revenue calculation."""
 
 from __future__ import annotations
 

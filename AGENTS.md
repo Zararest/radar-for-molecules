@@ -14,6 +14,7 @@ subagents (`.claude/agents/radar-*.md`) do the research through the `radar` MCP 
   `scripts/gen_adapters.py`. Don't edit the generated files.
 - `domain/pharma/`: domain instructions for each step (Russian). Specialist knowledge goes here.
 - `runs/`: run data (SQLite, `log.jsonl`, `artifacts/`). Not committed.
+- `draft/`: local notes and reports. Not committed.
 - `docs/`: decisions, workflow, POC notes. The workflow diagram is `docs/workflow-schema.md`.
 - `tests/`: `.venv/bin/python -m pytest`.
 

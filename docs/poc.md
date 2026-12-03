@@ -4,7 +4,7 @@ Branch: `poc`. Purpose: **test the workflow and find weak spots**, not find good
 
 ## What the POC implements
 
-The project lead's workflow (`workflow.md`), run in Claude Code:
+The radar workflow, run in Claude Code:
 
 ![Radar POC workflow](img/workflow.svg)
 
@@ -20,24 +20,15 @@ More diagrams are in `workflow-schema.md`: step order and gates, one agent task 
 - Every cited source must be in the server cache, and every quote must appear in its source text. The `registry_id` must appear in a cited source.
 - Search records must fall inside the slice's country and period.
 - The market calculation is done by a script (`market.py`). The agent only supplies the inputs, each with a source or marked as an assumption.
-- Verdict rule: any `not_reproduced` or `contradicted` check sets the status to `flagged`. Choosing a flagged candidate requires a written reason.
+- Verdict rule: a failed automatic check or a missing checklist item sets the status to `incomplete`. Choosing an incomplete candidate requires a written reason.
 - Isolation:
   - subagents get their input only through `get_task`
   - the verifier doesn't see the estimator's reasoning
   - the main agent's tools return counts, not records
 - Every tool call is logged to `runs/<run>/log.jsonl`, and every step closes with a decision record.
 
-**Taken from the review (`workflow-review.md`):**
-- C9: the database is written through validated tools.
-- C8: the main agent sees counts only.
-- Part of C5: the market is calculated by a script.
-
-**Deliberately not taken**, so the original design is what gets tested:
-- script-based search and dedup (C1, C3)
-- a screening step (C4)
-- estimators split by dossier section (C5)
-- verification after every step (C6)
-- pairwise ranking (C7)
+**Not in the POC yet** (candidates for later): script-based search and dedup, a screening step,
+estimators split by dossier section, verification after every step, pairwise ranking.
 
 **Other POC simplifications:**
 - Verifiers are Claude Code subagents. The question of the MCP server calling a model itself stays open.
@@ -97,14 +88,6 @@ To change agent instructions, edit `adapters/agents/*.md` and run `.venv/bin/pyt
 | W7 | Token cost isn't measured | Tool calls per task and their timing are now counted (`run_report.py`); tokens are visible only in the harness |
 | W8 | The low/high scenarios set *all* inputs to their low/high at once | This gives extreme bounds |
 | W9 | Rule-breaking calls are returned as normal results with an `error` field, not MCP errors | Agents may ignore them |
-
-## Run 1 results
-
-See `poc-run-1.md`: findings, context usage per agent, and the fixes (per-item input, no call limits, completeness verification, handoff fields).
-
-## Run 2 results
-
-See `poc-run-2.md`: the first full run through release; the run 1 fixes work. New weak spots (Q1–Q4 fixed since): the quote check didn't check the number, estimator context reached 214 K, and large `submit_estimate` payloads failed JSON parsing.
 
 ## What to watch during the test run
 

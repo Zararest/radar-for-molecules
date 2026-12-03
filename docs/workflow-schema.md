@@ -1,7 +1,7 @@
 # Workflow schema (POC)
 
 How the POC on the `poc` branch works, shown from five angles: the whole workflow, the order of steps, one agent task end to end, who sees which data, and how records connect.
-The text description is in `poc.md`; the original design is in `workflow.md`.
+The text description is in `poc.md`.
 
 ## 1. The whole workflow
 
